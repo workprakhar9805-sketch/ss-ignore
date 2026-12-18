@@ -4,28 +4,98 @@
   "private": true,
   "description": "MERN app whose popup window is hidden from screenshots and screen recording (Electron content protection).",
   "main": "electron/main.js",
+  "engines": {
+    "node": ">=22.12"
+  },
   "scripts": {
     "server": "node server/index.js",
     "client": "vite client",
-    "electron": "wait-on tcp:5000 tcp:5173 && electron .",
+    "electron": "wait-on tcp:127.0.0.1:5173 && node electron/launch.js",
     "dev": "concurrently -k -n server,client,popup -c blue,green,magenta \"npm:server\" \"npm:client\" \"npm:electron\"",
-    "build": "vite build client --outDir ../dist",
-    "start": "npm run build && cross-env SERVE_CLIENT=1 POPUP_URL=http://localhost:5000 concurrently -k -n server,popup -c blue,magenta \"npm:server\" \"wait-on tcp:5000 && electron .\""
+    "build": "vite build client --outDir ../dist --emptyOutDir",
+    "start": "npm run build && cross-env SERVE_CLIENT=1 concurrently -k -n server,popup -c blue,magenta \"npm:server\" \"node electron/launch.js\"",
+    "dist:mac": "npm run build && electron-builder --mac",
+    "dist:win": "npm run build && electron-builder --win",
+    "dist:linux": "npm run build && electron-builder --linux dir"
   },
   "dependencies": {
+    "@tesseract.js-data/eng": "^1.0.0",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
     "express": "^4.21.2",
-    "mongoose": "^8.9.0"
+    "mongoose": "^8.9.0",
+    "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
+    "@huggingface/transformers": "^4.3.2",
     "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^9.1.0",
     "cross-env": "^7.0.3",
-    "electron": "^33.2.1",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "vite": "^6.0.3",
     "wait-on": "^8.0.1"
+  },
+  "productName": "SS Popup",
+  "author": "sameer",
+  "build": {
+    "appId": "com.local.sspopup",
+    "productName": "SS Popup",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "electron/**/*",
+      "!electron/launch.js",
+      "server/**/*",
+      "dist/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "asarUnpack": [
+      "node_modules/tesseract.js/**",
+      "node_modules/tesseract.js-core/**",
+      "node_modules/@tesseract.js-data/**"
+    ],
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "category": "public.app-category.productivity",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "SS Popup turns what you say into text.",
+        "NSAudioCaptureUsageDescription": "SS Popup turns system audio into text.",
+        "NSScreenCaptureUsageDescription": "SS Popup reads text from your screen."
+      }
+    },
+    "dmg": {
+      "artifactName": "SS-Popup-${version}-${arch}.${ext}"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "SS-Popup-Setup-${version}.${ext}"
+    }
   }
 }

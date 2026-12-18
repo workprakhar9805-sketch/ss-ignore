@@ -6,7 +6,21 @@
     <title>Private Notes</title>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <p style="padding:16px;color:#999;font:14px system-ui">Loading…</p>
+    </div>
+    <script>
+      // If the app code fails to load (e.g. a missing file), show the error instead of a blank window.
+      function showFatal(msg) {
+        var root = document.getElementById('root');
+        if (root && root.childElementCount <= 1) {
+          root.innerHTML = '<pre style="padding:16px;color:#f08f8f;white-space:pre-wrap;font:12px monospace"></pre>';
+          root.firstChild.textContent = 'Popup failed to load:\n\n' + msg + '\n\nPress F12 for details.';
+        }
+      }
+      window.addEventListener('error', function (e) { showFatal(e.message || String(e.error)); });
+      window.addEventListener('unhandledrejection', function (e) { showFatal(String(e.reason)); });
+    </script>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>

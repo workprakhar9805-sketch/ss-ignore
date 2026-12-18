@@ -1,3 +1,6 @@
 node_modules
 dist
 .env
+electron.log
+release
+client/public/ort
