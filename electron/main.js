@@ -1,3 +1,4 @@
+
 const path = require('path');
 const {
   app, BrowserWindow, globalShortcut, session, desktopCapturer, systemPreferences, ipcMain, screen, shell,
@@ -35,6 +36,7 @@ let URL = (urlArg && urlArg.slice('--popup-url='.length))
   || (process.env.SERVE_CLIENT ? `http://127.0.0.1:${process.env.PORT || 5000}` : 'http://127.0.0.1:5173');
 const EMBEDDED = app.isPackaged && !urlArg && !process.env.POPUP_URL;
 const IS_MAC = process.platform === 'darwin';
+const LAUNCHED_AT_LOGIN = IS_MAC && app.getLoginItemSettings().wasOpenedAtLogin;
 const APP_NAME = app.isPackaged ? app.getName() : 'Electron';
 
 // Files that must sit outside app.asar to be readable by worker threads (OCR).
@@ -235,10 +237,22 @@ function createPopup() {
   // win.setContentProtection(false);
   win.setContentProtection(true);
 
+  win.setAlwaysOnTop(true, 'screen-saver');
+
+  if (IS_MAC) {
+    win.setVisibleOnAllWorkspaces(true, {
+      visibleOnFullScreen: true,
+    });
+  }
+
   // Show the window when the page is ready, or after 4 s no matter what,
   // so the app can never get stuck invisible.
   const reveal = () => {
     if (!win || win.isDestroyed() || win.isVisible()) return;
+
+    // Keep SS running silently when macOS launches it at login.
+    if (LAUNCHED_AT_LOGIN) return;
+
     win.show();
     win.focus();
   };
@@ -279,13 +293,51 @@ function createPopup() {
 // Global keyboard shortcuts: work even when the popup isn't focused.
 // Cmd on macOS / Ctrl on Windows. Option (⌥) on macOS / Alt on Windows.
 const SHORTCUTS = {
-  'CommandOrControl+Shift+H': () => toggle(),          // show / hide
-  'CommandOrControl+Alt+M': () => win?.minimize(),     // minimize
-  'CommandOrControl+Alt+Q': () => app.quit(),          // close the app
+  'CommandOrControl+Shift+H': () => toggle(),
+  'CommandOrControl+Alt+M': () => win?.minimize(),
+  'CommandOrControl+Alt+Q': () => app.quit(),
+  'CommandOrControl+Alt+P': () => bringToFront(),
   'CommandOrControl+Alt+1': () => sendShortcut('mic'),
   'CommandOrControl+Alt+2': () => sendShortcut('speaker'),
   'CommandOrControl+Alt+3': () => sendShortcut('ss'),
+
+  // Move window
+  'CommandOrControl+Alt+Up': () => moveWindow(0, -40),
+  'CommandOrControl+Alt+Down': () => moveWindow(0, 40),
+  'CommandOrControl+Alt+Left': () => moveWindow(-40, 0),
+  'CommandOrControl+Alt+Right': () => moveWindow(40, 0),
+
+  // Resize window
+  'CommandOrControl+Alt+Equal': () => resizeWindow(80, 60),
+  'CommandOrControl+Alt+Minus': () => resizeWindow(-80, -60),
 };
+
+function moveWindow(dx, dy) {
+  if (!win || win.isDestroyed()) return;
+
+  const bounds = win.getBounds();
+  const area = screen.getDisplayMatching(bounds).workArea;
+
+  bounds.x = Math.max(area.x, Math.min(bounds.x + dx, area.x + area.width - bounds.width));
+  bounds.y = Math.max(area.y, Math.min(bounds.y + dy, area.y + area.height - bounds.height));
+
+  win.setBounds(bounds);
+}
+
+function resizeWindow(dw, dh) {
+  if (!win || win.isDestroyed()) return;
+
+  const bounds = win.getBounds();
+  const area = screen.getDisplayMatching(bounds).workArea;
+
+  bounds.width = Math.max(320, Math.min(bounds.width + dw, area.width));
+  bounds.height = Math.max(360, Math.min(bounds.height + dh, area.height));
+
+  bounds.x = Math.min(bounds.x, area.x + area.width - bounds.width);
+  bounds.y = Math.min(bounds.y, area.y + area.height - bounds.height);
+
+  win.setBounds(bounds);
+}
 
 function sendShortcut(action) {
   if (!win) createPopup();
@@ -299,6 +351,29 @@ function registerShortcuts() {
   for (const [keys, fn] of Object.entries(SHORTCUTS)) {
     if (!globalShortcut.register(keys, fn)) console.warn(`Shortcut ${keys} is already used by another app.`);
   }
+}
+
+function bringToFront() {
+  if (!win || win.isDestroyed()) {
+    createPopup();
+  }
+
+  if (!win || win.isDestroyed()) return;
+
+  if (win.isMinimized()) {
+    win.restore();
+  }
+
+  win.setAlwaysOnTop(true, 'screen-saver');
+
+  if (IS_MAC) {
+    win.setVisibleOnAllWorkspaces(true, {
+      visibleOnFullScreen: true,
+    });
+  }
+
+  win.show();
+  win.focus();
 }
 
 function toggle() {
@@ -322,6 +397,13 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    if (IS_MAC && app.isPackaged) {
+      app.setLoginItemSettings({
+        openAtLogin: true,
+        openAsHidden: true,
+      });
+    }
+
     log(`Starting ${app.getName()} ${app.getVersion()} (packaged: ${app.isPackaged})`);
     let startupError = null;
     if (EMBEDDED) {

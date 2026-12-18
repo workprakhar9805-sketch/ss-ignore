@@ -267,8 +267,12 @@ export default function App() {
 
       {/* All tabs stay mounted (just hidden), so switching tabs never loses their content. */}
       <div className="tabpane" hidden={tab !== 'interview'}><Interview openSettings={() => setSettingsOpen(true)} /></div>
-      <div className="tabpane" hidden={tab !== 'ask'}><AskAI openSettings={() => setSettingsOpen(true)} /></div>
-
+      <div className="tabpane" hidden={tab !== 'ask'}>
+  <AskAI
+    openSettings={() => setSettingsOpen(true)}
+    speakerSource={speakerSource}
+  />
+</div>
       <div className="tabpane" hidden={tab !== 'transcript'}>
       <div className="buttons">
         <button
