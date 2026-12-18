@@ -136,7 +136,6 @@ export default function AskAI({
   // System audio input
   const speaker = useTranscriber(handleVoiceText, setError);
 
-
   // Keyboard shortcuts
   useEffect(() => {
     const handleShortcut = (e) => {
@@ -171,7 +170,6 @@ export default function AskAI({
       window.removeEventListener('keydown', handleShortcut);
     };
   }, [mic.active, speaker.active, speakerSource]);
-
 
   // Load chat history
   useEffect(() => {
@@ -311,11 +309,16 @@ export default function AskAI({
     };
   }, []);
 
-  // Send question to AI
-  const send = async () => {
+  // Send question to AI.
+  // Accepts either manually typed text or an external question.
+  const send = async (questionOverride) => {
     clearTimeout(timer.current);
 
-    const q = question.trim();
+    const q = (
+      typeof questionOverride === 'string'
+        ? questionOverride
+        : question
+    ).trim();
 
     if (!q || loading) return;
 
@@ -421,7 +424,42 @@ export default function AskAI({
 
   const stop = () => abortRef.current?.abort();
 
+  // Keep latest send function available to shortcut and voice handlers.
   sendRef.current = send;
+
+  // Listen for the screen-question shortcut from Electron.
+  useEffect(() => {
+    const unsubscribe = window.popup?.onShortcut?.(async (action) => {
+      if (action !== 'screen-question') return;
+
+      if (loading) {
+        setError('Please wait for the current answer to finish.');
+        return;
+      }
+
+      try {
+        clearTimeout(timer.current);
+        setError('');
+
+        if (!window.popup?.captureQuestionScreenText) {
+          throw new Error('Screen capture is not available.');
+        }
+
+        const text = await window.popup.captureQuestionScreenText();
+
+        if (!text?.trim()) {
+          setError('No readable text found on the screen.');
+          return;
+        }
+
+        sendRef.current(text);
+      } catch (err) {
+        setError(err.message || 'Screen capture failed.');
+      }
+    });
+
+    return () => unsubscribe?.();
+  }, [loading]);
 
   return (
     <div className="iv">

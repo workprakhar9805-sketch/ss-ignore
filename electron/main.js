@@ -8,10 +8,7 @@ const { createWorker } = require('tesseract.js');
 
 const fs = require('fs');
 
-// ---- Logging: everything goes to the terminal AND to a log file, so problems in the
-// packaged app (which has no terminal) can still be seen.
-//   macOS:   ~/Library/Logs/SS Popup/main.log
-//   Windows: %APPDATA%\SS Popup\logs\main.log
+// ---- Logging: everything goes to the terminal AND to a log file.
 let logFile = null;
 function log(...parts) {
   const line = `[${new Date().toISOString()}] ${parts.map((p) => (p instanceof Error ? p.stack : String(p))).join(' ')}`;
@@ -28,8 +25,7 @@ function log(...parts) {
 process.on('uncaughtException', (err) => log('UNCAUGHT', err));
 process.on('unhandledRejection', (err) => log('UNHANDLED', err));
 
-// Dev (`npm run dev`): the page comes from Vite and the API runs as its own process.
-// Packaged app (.dmg / .exe): the API runs right here inside Electron and serves the built page.
+// Dev: Vite serves the page. Packaged app: API runs inside Electron.
 const urlArg = process.argv.find((a) => a.startsWith('--popup-url='));
 let URL = (urlArg && urlArg.slice('--popup-url='.length))
   || process.env.POPUP_URL
@@ -39,10 +35,10 @@ const IS_MAC = process.platform === 'darwin';
 const LAUNCHED_AT_LOGIN = IS_MAC && app.getLoginItemSettings().wasOpenedAtLogin;
 const APP_NAME = app.isPackaged ? app.getName() : 'Electron';
 
-// Files that must sit outside app.asar to be readable by worker threads (OCR).
+// Files that must sit outside app.asar to be readable by OCR worker threads.
 const unpacked = (p) => p.replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
 
-// Per-machine settings (the OpenAI key), saved in the app's user-data folder.
+// Per-machine settings.
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 function readSettings() {
   try { return JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); } catch { return {}; }
@@ -53,19 +49,22 @@ function writeSettings(next) {
   fs.writeFileSync(settingsFile(), JSON.stringify(merged, null, 2), { mode: 0o600 });
   return merged;
 }
-// Small JSON stores in the user-data folder (survive restarts and reinstalls).
+
+// Small JSON stores.
 const STORES = new Set(['ask-history']);
 const storeFile = (name) => path.join(app.getPath('userData'), 'data', `${name}.json`);
+
 ipcMain.handle('store:get', (_e, name) => {
   if (!STORES.has(name)) return null;
   try { return JSON.parse(fs.readFileSync(storeFile(name), 'utf8')); } catch { return null; }
 });
+
 ipcMain.handle('store:set', (_e, name, data) => {
   if (!STORES.has(name)) return false;
   fs.mkdirSync(path.dirname(storeFile(name)), { recursive: true });
   const tmp = `${storeFile(name)}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(data));
-  fs.renameSync(tmp, storeFile(name)); // atomic replace, so a crash can't corrupt history
+  fs.renameSync(tmp, storeFile(name));
   return true;
 });
 
@@ -75,12 +74,14 @@ ipcMain.handle('settings:get', () => {
     geminiKey = '', groqKey = '', groqModel = 'llama-3.3-70b-versatile',
   } = readSettings();
   let { geminiModel = 'auto' } = readSettings();
-  if (geminiModel === 'gemini-2.5-flash') geminiModel = 'auto'; // old default -> automatic free-model choice
+  if (geminiModel === 'gemini-2.5-flash') geminiModel = 'auto';
+
   return {
     openaiKey, engine, model, language, geminiKey, geminiModel, groqKey, groqModel,
     hasEnvKey: Boolean(process.env.OPENAI_API_KEY),
   };
 });
+
 ipcMain.handle('settings:set', (_e, v = {}) => {
   const clean = {};
   if ('openaiKey' in v) clean.openaiKey = String(v.openaiKey || '').trim();
@@ -95,7 +96,7 @@ ipcMain.handle('settings:set', (_e, v = {}) => {
   return true;
 });
 
-// macOS: screen capture (needed for both SS and Speaker) requires Screen Recording permission.
+// macOS screen capture permission.
 const SCREEN_SETTINGS = 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture';
 const SCREEN_MSG = 'macOS blocked screen capture. In System Settings > Privacy & Security > '
   + `Screen & System Audio Recording, turn on "${APP_NAME}", then quit the app (Cmd+Q) and open it again.`;
@@ -114,12 +115,11 @@ async function getScreenSources(thumbnailSize = { width: 0, height: 0 }) {
   }
 }
 
-// Called by the popup before Speaker/SS so it can show a clear message instead of a cryptic error.
+// Screen permission check.
 ipcMain.handle('perm:screen', async () => {
   if (!IS_MAC) return { ok: true };
   const status = systemPreferences.getMediaAccessStatus('screen');
   if (status === 'granted') return { ok: true };
-  // Asking for sources makes macOS add "Electron" to the Screen Recording list.
   await desktopCapturer.getSources({ types: ['screen'] }).catch(() => {});
   shell.openExternal(SCREEN_SETTINGS);
   return { ok: false, message: SCREEN_MSG };
@@ -142,14 +142,11 @@ let win = null;
 function setupMediaPermissions() {
   const ses = session.defaultSession;
 
-  // Allow the popup to use the microphone and screen/audio capture.
   ses.setPermissionRequestHandler((_wc, permission, cb) => {
     cb(['media', 'display-capture'].includes(permission));
   });
   ses.setPermissionCheckHandler((_wc, permission) => ['media', 'display-capture'].includes(permission));
 
-  // Speaker button: getDisplayMedia() is answered here with the system audio ("loopback").
-  // Windows: works out of the box. macOS 14.2+: needs "System Audio Recording" permission.
   ses.setDisplayMediaRequestHandler(async (_req, cb) => {
     try {
       const sources = await getScreenSources();
@@ -161,23 +158,26 @@ function setupMediaPermissions() {
   });
 }
 
-// SS button: screenshot the screen the popup is on, then read the text with OCR (offline, English).
-// The popup itself is hidden from capture, so it never shows up in its own screenshot.
+// OCR worker.
 let ocrWorker = null;
+
 async function getOcr() {
   if (!ocrWorker) {
     const langPath = unpacked(path.join(path.dirname(require.resolve('@tesseract.js-data/eng/package.json')), '4.0.0_best_int'));
-    ocrWorker = await createWorker('eng', 1, { langPath, cachePath: app.getPath('userData') });
+    ocrWorker = await createWorker('eng', 1, {
+      langPath,
+      cachePath: app.getPath('userData'),
+    });
   }
   return ocrWorker;
 }
 
-// Drop the garbage OCR produces from icons, images and wallpaper: keep only lines Tesseract is
-// fairly sure about and that contain real words.
 const MIN_CONFIDENCE = 60;
+
 function cleanOcr(data) {
   const lines = (data.blocks || []).flatMap((b) => b.paragraphs.flatMap((p) => p.lines));
   if (!lines.length) return (data.text || '').trim();
+
   return lines
     .filter((l) => l.confidence >= MIN_CONFIDENCE)
     .map((l) => l.text.trim())
@@ -185,30 +185,85 @@ function cleanOcr(data) {
     .join('\n');
 }
 
+// Existing SS capture: behaviour remains unchanged.
 ipcMain.handle('ss:capture', async () => {
   const display = win ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay();
   const { width, height } = display.size;
+
   const sources = await getScreenSources({
     width: Math.round(width * display.scaleFactor),
     height: Math.round(height * display.scaleFactor),
   });
+
   const source = sources.find((s) => s.display_id === String(display.id)) || sources[0];
+
   if (!source || source.thumbnail.isEmpty()) {
     if (IS_MAC) shell.openExternal(SCREEN_SETTINGS);
     throw new Error(IS_MAC ? SCREEN_MSG : 'Screenshot came back empty.');
   }
+
   const worker = await getOcr();
   const { data } = await worker.recognize(source.thumbnail.toPNG(), {}, { text: true, blocks: true });
+
   return cleanOcr(data);
 });
 
-// Replaces the window content with a readable error (instead of an invisible/blank window).
+// New capture handler for screen questions.
+// Temporarily hides the popup so the screen underneath can be read.
+ipcMain.handle('ss:capture-question', async () => {
+  const popupWasVisible = Boolean(win && !win.isDestroyed() && win.isVisible());
+
+  try {
+    if (popupWasVisible) {
+      win.hide();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+
+    // User has a single monitor, so capture the primary display.
+    const display = screen.getPrimaryDisplay();
+    const { width, height } = display.size;
+
+    const sources = await getScreenSources({
+      width: Math.round(width * display.scaleFactor),
+      height: Math.round(height * display.scaleFactor),
+    });
+
+    const source = sources.find((s) => s.display_id === String(display.id)) || sources[0];
+
+    if (!source || source.thumbnail.isEmpty()) {
+      if (IS_MAC) shell.openExternal(SCREEN_SETTINGS);
+      throw new Error(IS_MAC ? SCREEN_MSG : 'Screenshot came back empty.');
+    }
+
+    const worker = await getOcr();
+    const { data } = await worker.recognize(
+      source.thumbnail.toPNG(),
+      {},
+      { text: true, blocks: true }
+    );
+
+    return cleanOcr(data);
+  } finally {
+    if (popupWasVisible && win && !win.isDestroyed()) {
+      win.showInactive();
+    }
+  }
+});
+
+// Replaces the window content with a readable error.
 function showError(message) {
   log('Showing error:', message);
   if (!win || win.isDestroyed()) return;
-  const esc = (t) => String(t).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+
+  const esc = (t) => String(t).replace(/[&<>]/g, (c) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+  }[c]));
+
   const html = `<body style="background:#12141a;color:#f08f8f;font:13px monospace;padding:16px;white-space:pre-wrap">`
     + `<b>Something went wrong</b>\n\n${esc(message)}\n\nLog file: ${esc(logFile || app.getPath('logs'))}</body>`;
+
   win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
   win.show();
 }
@@ -233,10 +288,9 @@ function createPopup() {
       additionalArguments: [],
     },
   });
-  // The window is visible to screenshots and screen sharing (normal app behaviour).
-  // win.setContentProtection(false);
-  win.setContentProtection(true);
 
+  // Keep the existing window setting unchanged.
+  win.setContentProtection(true);
   win.setAlwaysOnTop(true, 'screen-saver');
 
   if (IS_MAC) {
@@ -245,69 +299,80 @@ function createPopup() {
     });
   }
 
-  // Show the window when the page is ready, or after 4 s no matter what,
-  // so the app can never get stuck invisible.
   const reveal = () => {
     if (!win || win.isDestroyed() || win.isVisible()) return;
-
-    // Keep SS running silently when macOS launches it at login.
     if (LAUNCHED_AT_LOGIN) return;
-
     win.show();
     win.focus();
   };
+
   win.once('ready-to-show', reveal);
   setTimeout(reveal, 4000);
 
   let failures = 0;
+
   win.webContents.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
-    if (!isMainFrame || code === -3) return; // -3 = aborted by a newer navigation
+    if (!isMainFrame || code === -3) return;
     failures += 1;
     log(`Load failed (${code} ${desc}) for ${url}, attempt ${failures}`);
+
     if (failures >= 10) {
       showError(`The app page could not be loaded from ${url} (${desc}).`);
       return;
     }
+
     setTimeout(() => win && !win.isDestroyed() && win.loadURL(URL), 1000);
   });
 
   win.webContents.on('before-input-event', (_e, input) => {
-    if (input.type === 'keyDown' && input.key === 'F12') win.webContents.toggleDevTools({ mode: 'detach' });
+    if (input.type === 'keyDown' && input.key === 'F12') {
+      win.webContents.toggleDevTools({ mode: 'detach' });
+    }
   });
 
-  // Mirror popup errors into the terminal so problems are visible.
   win.webContents.on('console-message', (e) => {
-    if (e.level === 'error' || e.level === 'warning') log(`[popup ${e.level}] ${e.message}`);
+    if (e.level === 'error' || e.level === 'warning') {
+      log(`[popup ${e.level}] ${e.message}`);
+    }
   });
+
   win.webContents.on('render-process-gone', (_e, d) => {
     log('Popup renderer crashed:', d.reason);
     showError(`The window crashed (${d.reason}). Press Cmd/Ctrl+R to reload.`);
   });
+
   win.webContents.on('preload-error', (_e, p, err) => log('Preload error in', p, err));
 
-  win.on('closed', () => { win = null; });
+  win.on('closed', () => {
+    win = null;
+  });
 
   win.loadURL(URL);
 }
 
-// Global keyboard shortcuts: work even when the popup isn't focused.
-// Cmd on macOS / Ctrl on Windows. Option (⌥) on macOS / Alt on Windows.
+// Global keyboard shortcuts.
 const SHORTCUTS = {
   'CommandOrControl+Shift+H': () => toggle(),
   'CommandOrControl+Alt+M': () => win?.minimize(),
   'CommandOrControl+Alt+Q': () => app.quit(),
-  'CommandOrControl+Alt+P': () => bringToFront(),
+
+  // Bring popup to front (changed from P to O).
+  'CommandOrControl+Alt+O': () => bringToFront(),
+
+  // Capture screen, extract text and send it to Ask AI.
+  'CommandOrControl+Alt+Return': () => sendShortcut('screen-question'),
+
   'CommandOrControl+Alt+1': () => sendShortcut('mic'),
   'CommandOrControl+Alt+2': () => sendShortcut('speaker'),
   'CommandOrControl+Alt+3': () => sendShortcut('ss'),
 
-  // Move window
+  // Move window.
   'CommandOrControl+Alt+Up': () => moveWindow(0, -40),
   'CommandOrControl+Alt+Down': () => moveWindow(0, 40),
   'CommandOrControl+Alt+Left': () => moveWindow(-40, 0),
   'CommandOrControl+Alt+Right': () => moveWindow(40, 0),
 
-  // Resize window
+  // Resize window.
   'CommandOrControl+Alt+Equal': () => resizeWindow(80, 60),
   'CommandOrControl+Alt+Minus': () => resizeWindow(-80, -60),
 };
@@ -341,15 +406,18 @@ function resizeWindow(dw, dh) {
 
 function sendShortcut(action) {
   if (!win) createPopup();
-  // Restore the window if it was minimized/hidden so the result is visible (without stealing focus).
+
   if (win.isMinimized()) win.restore();
   if (!win.isVisible()) win.showInactive();
+
   win.webContents.send('shortcut', action);
 }
 
 function registerShortcuts() {
   for (const [keys, fn] of Object.entries(SHORTCUTS)) {
-    if (!globalShortcut.register(keys, fn)) console.warn(`Shortcut ${keys} is already used by another app.`);
+    if (!globalShortcut.register(keys, fn)) {
+      console.warn(`Shortcut ${keys} is already used by another app.`);
+    }
   }
 }
 
@@ -378,8 +446,15 @@ function bringToFront() {
 
 function toggle() {
   if (!win) return createPopup();
-  if (win.isMinimized()) { win.restore(); win.focus(); return; }
+
+  if (win.isMinimized()) {
+    win.restore();
+    win.focus();
+    return;
+  }
+
   if (win.isVisible() && win.isFocused()) return win.hide();
+
   win.show();
   win.focus();
 }
@@ -388,7 +463,6 @@ if (!app.requestSingleInstanceLock()) {
   console.log('The popup is already running from an earlier start. Close it (or quit Electron) and run again to load new code.');
   app.quit();
 } else {
-  // Opening the app again always brings the window to the front.
   app.on('second-instance', () => {
     if (!win) return createPopup();
     if (win.isMinimized()) win.restore();
@@ -405,15 +479,17 @@ if (!app.requestSingleInstanceLock()) {
     }
 
     log(`Starting ${app.getName()} ${app.getVersion()} (packaged: ${app.isPackaged})`);
+
     let startupError = null;
+
     if (EMBEDDED) {
       try {
         const { startServer } = require('../server/app');
-        // A fixed port keeps the page's saved state (tabs, transcript) between launches.
-        // If it's taken, any free port is used instead.
         const staticDir = path.join(__dirname, '..', 'dist');
+
         const port = await startServer({ port: 47831, staticDir })
           .catch(() => startServer({ port: 0, staticDir }));
+
         URL = `http://127.0.0.1:${port}`;
         log('Built-in server on', URL);
       } catch (err) {
@@ -421,17 +497,31 @@ if (!app.requestSingleInstanceLock()) {
         log('Built-in server failed to start:', err);
       }
     }
-    try { setupMediaPermissions(); } catch (err) { log('Permission setup failed:', err); }
+
+    try {
+      setupMediaPermissions();
+    } catch (err) {
+      log('Permission setup failed:', err);
+    }
+
     createPopup();
-    if (startupError) showError(`The built-in server failed to start:\n${startupError.stack || startupError.message}`);
+
+    if (startupError) {
+      showError(`The built-in server failed to start:\n${startupError.stack || startupError.message}`);
+    }
+
     registerShortcuts();
-    app.on('activate', () => { if (!win) createPopup(); });
+
+    app.on('activate', () => {
+      if (!win) createPopup();
+    });
   });
 
   app.on('will-quit', () => {
     globalShortcut.unregisterAll();
     ocrWorker?.terminate();
   });
+
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();
   });
