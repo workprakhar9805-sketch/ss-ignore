@@ -7,6 +7,26 @@ const { createWorker } = require('tesseract.js');
 
 const fs = require('fs');
 
+// ---- Logging: everything goes to the terminal AND to a log file, so problems in the
+// packaged app (which has no terminal) can still be seen.
+//   macOS:   ~/Library/Logs/SS Popup/main.log
+//   Windows: %APPDATA%\SS Popup\logs\main.log
+let logFile = null;
+function log(...parts) {
+  const line = `[${new Date().toISOString()}] ${parts.map((p) => (p instanceof Error ? p.stack : String(p))).join(' ')}`;
+  console.log(line);
+  try {
+    if (!logFile) {
+      const dir = app.getPath('logs');
+      fs.mkdirSync(dir, { recursive: true });
+      logFile = path.join(dir, 'main.log');
+    }
+    fs.appendFileSync(logFile, `${line}\n`);
+  } catch { /* ignore */ }
+}
+process.on('uncaughtException', (err) => log('UNCAUGHT', err));
+process.on('unhandledRejection', (err) => log('UNHANDLED', err));
+
 // Dev (`npm run dev`): the page comes from Vite and the API runs as its own process.
 // Packaged app (.dmg / .exe): the API runs right here inside Electron and serves the built page.
 const urlArg = process.argv.find((a) => a.startsWith('--popup-url='));
@@ -31,9 +51,33 @@ function writeSettings(next) {
   fs.writeFileSync(settingsFile(), JSON.stringify(merged, null, 2), { mode: 0o600 });
   return merged;
 }
+// Small JSON stores in the user-data folder (survive restarts and reinstalls).
+const STORES = new Set(['ask-history']);
+const storeFile = (name) => path.join(app.getPath('userData'), 'data', `${name}.json`);
+ipcMain.handle('store:get', (_e, name) => {
+  if (!STORES.has(name)) return null;
+  try { return JSON.parse(fs.readFileSync(storeFile(name), 'utf8')); } catch { return null; }
+});
+ipcMain.handle('store:set', (_e, name, data) => {
+  if (!STORES.has(name)) return false;
+  fs.mkdirSync(path.dirname(storeFile(name)), { recursive: true });
+  const tmp = `${storeFile(name)}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data));
+  fs.renameSync(tmp, storeFile(name)); // atomic replace, so a crash can't corrupt history
+  return true;
+});
+
 ipcMain.handle('settings:get', () => {
-  const { openaiKey = '', engine = 'local', model = 'Xenova/whisper-base', language = '' } = readSettings();
-  return { openaiKey, engine, model, language, hasEnvKey: Boolean(process.env.OPENAI_API_KEY) };
+  const {
+    openaiKey = '', engine = 'local', model = 'Xenova/whisper-base', language = '',
+    geminiKey = '', groqKey = '', groqModel = 'llama-3.3-70b-versatile',
+  } = readSettings();
+  let { geminiModel = 'auto' } = readSettings();
+  if (geminiModel === 'gemini-2.5-flash') geminiModel = 'auto'; // old default -> automatic free-model choice
+  return {
+    openaiKey, engine, model, language, geminiKey, geminiModel, groqKey, groqModel,
+    hasEnvKey: Boolean(process.env.OPENAI_API_KEY),
+  };
 });
 ipcMain.handle('settings:set', (_e, v = {}) => {
   const clean = {};
@@ -41,6 +85,10 @@ ipcMain.handle('settings:set', (_e, v = {}) => {
   if (['local', 'openai'].includes(v.engine)) clean.engine = v.engine;
   if (['Xenova/whisper-tiny', 'Xenova/whisper-base', 'Xenova/whisper-small'].includes(v.model)) clean.model = v.model;
   if ('language' in v) clean.language = String(v.language || '').trim().toLowerCase();
+  if ('geminiKey' in v) clean.geminiKey = String(v.geminiKey || '').trim();
+  if ('geminiModel' in v) clean.geminiModel = String(v.geminiModel || '').trim() || 'auto';
+  if ('groqKey' in v) clean.groqKey = String(v.groqKey || '').trim();
+  if ('groqModel' in v) clean.groqModel = String(v.groqModel || '').trim() || 'llama-3.3-70b-versatile';
   writeSettings(clean);
   return true;
 });
@@ -86,8 +134,6 @@ ipcMain.handle('perm:mic', async () => {
       + `turn on "${APP_NAME}", then restart the app.`,
   };
 });
-// setContentProtection works on Windows 10 2004+ and macOS. It does nothing on Linux.
-const SUPPORTED = process.platform === 'win32' || process.platform === 'darwin';
 
 let win = null;
 
@@ -154,6 +200,17 @@ ipcMain.handle('ss:capture', async () => {
   return cleanOcr(data);
 });
 
+// Replaces the window content with a readable error (instead of an invisible/blank window).
+function showError(message) {
+  log('Showing error:', message);
+  if (!win || win.isDestroyed()) return;
+  const esc = (t) => String(t).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  const html = `<body style="background:#12141a;color:#f08f8f;font:13px monospace;padding:16px;white-space:pre-wrap">`
+    + `<b>Something went wrong</b>\n\n${esc(message)}\n\nLog file: ${esc(logFile || app.getPath('logs'))}</body>`;
+  win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+  win.show();
+}
+
 function createPopup() {
   win = new BrowserWindow({
     width: 440,
@@ -171,23 +228,33 @@ function createPopup() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      additionalArguments: SUPPORTED ? ['--content-protected'] : [],
+      additionalArguments: [],
     },
   });
-
-  // The key line: exclude this window from screenshots and screen recording.
-  // Windows -> SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)
-  // macOS   -> NSWindow.sharingType = .none
+  // The window is visible to screenshots and screen sharing (normal app behaviour).
+  // win.setContentProtection(false);
   win.setContentProtection(true);
 
-  win.once('ready-to-show', () => {
+  // Show the window when the page is ready, or after 4 s no matter what,
+  // so the app can never get stuck invisible.
+  const reveal = () => {
+    if (!win || win.isDestroyed() || win.isVisible()) return;
     win.show();
     win.focus();
-  });
+  };
+  win.once('ready-to-show', reveal);
+  setTimeout(reveal, 4000);
 
-  win.webContents.on('did-fail-load', (_e, code, desc, url) => {
-    console.warn(`Load failed (${code} ${desc}) for ${url}, retrying in 1s...`);
-    setTimeout(() => !win.isDestroyed() && win.loadURL(URL), 1000);
+  let failures = 0;
+  win.webContents.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
+    if (!isMainFrame || code === -3) return; // -3 = aborted by a newer navigation
+    failures += 1;
+    log(`Load failed (${code} ${desc}) for ${url}, attempt ${failures}`);
+    if (failures >= 10) {
+      showError(`The app page could not be loaded from ${url} (${desc}).`);
+      return;
+    }
+    setTimeout(() => win && !win.isDestroyed() && win.loadURL(URL), 1000);
   });
 
   win.webContents.on('before-input-event', (_e, input) => {
@@ -196,14 +263,17 @@ function createPopup() {
 
   // Mirror popup errors into the terminal so problems are visible.
   win.webContents.on('console-message', (e) => {
-    if (e.level === 'error' || e.level === 'warning') console.log(`[popup ${e.level}] ${e.message}`);
+    if (e.level === 'error' || e.level === 'warning') log(`[popup ${e.level}] ${e.message}`);
   });
-  win.webContents.on('render-process-gone', (_e, d) => console.error('Popup renderer crashed:', d.reason));
+  win.webContents.on('render-process-gone', (_e, d) => {
+    log('Popup renderer crashed:', d.reason);
+    showError(`The window crashed (${d.reason}). Press Cmd/Ctrl+R to reload.`);
+  });
+  win.webContents.on('preload-error', (_e, p, err) => log('Preload error in', p, err));
 
   win.on('closed', () => { win = null; });
 
   win.loadURL(URL);
-  if (!SUPPORTED) console.warn('Content protection is not supported on this OS; the popup will be visible in screenshots.');
 }
 
 // Global keyboard shortcuts: work even when the popup isn't focused.
@@ -243,16 +313,35 @@ if (!app.requestSingleInstanceLock()) {
   console.log('The popup is already running from an earlier start. Close it (or quit Electron) and run again to load new code.');
   app.quit();
 } else {
-  app.on('second-instance', () => toggle());
+  // Opening the app again always brings the window to the front.
+  app.on('second-instance', () => {
+    if (!win) return createPopup();
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  });
 
   app.whenReady().then(async () => {
+    log(`Starting ${app.getName()} ${app.getVersion()} (packaged: ${app.isPackaged})`);
+    let startupError = null;
     if (EMBEDDED) {
-      const { startServer } = require('../server/app');
-      const port = await startServer({ port: 0, staticDir: path.join(__dirname, '..', 'dist') });
-      URL = `http://127.0.0.1:${port}`;
+      try {
+        const { startServer } = require('../server/app');
+        // A fixed port keeps the page's saved state (tabs, transcript) between launches.
+        // If it's taken, any free port is used instead.
+        const staticDir = path.join(__dirname, '..', 'dist');
+        const port = await startServer({ port: 47831, staticDir })
+          .catch(() => startServer({ port: 0, staticDir }));
+        URL = `http://127.0.0.1:${port}`;
+        log('Built-in server on', URL);
+      } catch (err) {
+        startupError = err;
+        log('Built-in server failed to start:', err);
+      }
     }
-    setupMediaPermissions();
+    try { setupMediaPermissions(); } catch (err) { log('Permission setup failed:', err); }
     createPopup();
+    if (startupError) showError(`The built-in server failed to start:\n${startupError.stack || startupError.message}`);
     registerShortcuts();
     app.on('activate', () => { if (!win) createPopup(); });
   });

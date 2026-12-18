@@ -73,6 +73,9 @@ function createApp({ staticDir } = {}) {
     } catch (err) { next(err); }
   });
 
+  // AI mock interviewer (Gemini): the AI asks, the user answers.
+  app.use('/api/interview', require('./interview'));
+
   app.get('/api/key-check', async (req, res) => {
     const result = await checkKey(keyFrom(req));
     console.log(`[transcribe] key check: ${result.message}`);
@@ -143,7 +146,7 @@ function createApp({ staticDir } = {}) {
 function startServer({ port = 5000, staticDir, mongoUri } = {}) {
   const uri = mongoUri || process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/ss_popup';
   mongoose.set('bufferCommands', false);
-  mongoose
+  if (!startServer.connecting) startServer.connecting = mongoose
     .connect(uri, { serverSelectionTimeoutMS: 7000 })
     .then(() => console.log('MongoDB connected:', uri))
     .catch((err) => console.warn('MongoDB not available, using in-memory notes:', err.message));

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { addPiece } from './transcript.js';
+import Interview from './Interview.jsx';
+import AskAI from './AskAI.jsx';
 import useTranscriber, { getMic, getSpeakerStream, listAudioInputs, setKey, setEngine } from './useTranscriber.js';
 
 const MODELS = [
@@ -12,16 +14,39 @@ function Settings({ onClose }) {
   const [st, setSt] = useState(null);
   const [show, setShow] = useState(false);
   const [msg, setMsg] = useState('');
+  const [models, setModels] = useState([]);
 
   useEffect(() => {
     window.popup?.getSettings?.().then((v) => setSt(v || { engine: 'local', model: 'Xenova/whisper-base', language: '', openaiKey: '' }));
   }, []);
 
+  // Load the model list once the saved Gemini key is known.
+  useEffect(() => {
+    const key = (st?.geminiKey || '').trim();
+    if (!key) return;
+    fetch('/api/interview/models', { headers: { 'X-Gemini-Key': key } })
+      .then((r) => r.json()).then((r) => setModels(r.models || [])).catch(() => {});
+  }, [Boolean(st)]);
+
   if (!st) return null;
   const update = (patch) => setSt({ ...st, ...patch });
 
+  // Fill the model dropdown with the models this Gemini key can use.
+  async function loadModels() {
+    const key = (st.geminiKey || '').trim();
+    if (!key || models.length) return;
+    try {
+      const r = await (await fetch('/api/interview/models', { headers: { 'X-Gemini-Key': key } })).json();
+      setModels(r.models || []);
+    } catch { /* ignore */ }
+  }
+
   const save = async () => {
-    const v = { engine: st.engine, model: st.model, language: st.language, openaiKey: (st.openaiKey || '').trim() };
+    const v = {
+      engine: st.engine, model: st.model, language: st.language, openaiKey: (st.openaiKey || '').trim(),
+      geminiKey: (st.geminiKey || '').trim(), geminiModel: (st.geminiModel || 'auto').trim(),
+      groqKey: (st.groqKey || '').trim(), groqModel: st.groqModel,
+    };
     await window.popup?.saveSettings?.(v);
     setKey(v.openaiKey);
     setEngine({ name: v.engine, model: v.model, language: v.language });
@@ -35,6 +60,18 @@ function Settings({ onClose }) {
       }
     } else {
       setMsg('✅ Saved. The speech model downloads the first time you press Mic or Speaker.');
+    }
+    if (v.geminiKey || v.groqKey) {
+      setMsg((m) => `${m}\nChecking AI key…`);
+      try {
+        const r = await (await fetch('/api/interview/check', {
+          headers: {
+            'X-Gemini-Key': v.geminiKey, 'X-Gemini-Model': v.geminiModel,
+            'X-Groq-Key': v.groqKey, 'X-Groq-Model': v.groqModel || '',
+          },
+        })).json();
+        setMsg((m) => `${m.replace(/\nChecking AI key…$/, '')}\n${r.ok ? '✅' : '❌'} Mock interview AI: ${r.message}`);
+      } catch { /* ignore */ }
     }
   };
 
@@ -78,6 +115,35 @@ function Settings({ onClose }) {
         </>
       )}
 
+      <label htmlFor="gkey">Gemini API key (Mock interview, free at aistudio.google.com)</label>
+      <input
+        id="gkey"
+        type={show ? 'text' : 'password'}
+        value={st.geminiKey || ''}
+        onChange={(e) => update({ geminiKey: e.target.value })}
+        onBlur={loadModels}
+        placeholder="AIza..."
+        autoComplete="off"
+        spellCheck={false}
+      />
+      <label htmlFor="gmodel">Gemini model</label>
+      <select id="gmodel" value={st.geminiModel || 'auto'} onChange={(e) => update({ geminiModel: e.target.value })} onFocus={loadModels}>
+        <option value="auto">Auto: find a model with free quota (recommended)</option>
+        {models.filter((m) => m !== st.geminiModel).concat(st.geminiModel && st.geminiModel !== 'auto' ? [st.geminiModel] : [])
+          .map((m) => <option key={m} value={m}>{m}</option>)}
+      </select>
+
+      <label htmlFor="groq">Groq API key (optional backup, free at console.groq.com)</label>
+      <input
+        id="groq"
+        type={show ? 'text' : 'password'}
+        value={st.groqKey || ''}
+        onChange={(e) => update({ groqKey: e.target.value })}
+        placeholder="gsk_..."
+        autoComplete="off"
+        spellCheck={false}
+      />
+
       <div className="row">
         <button onClick={save}>Save</button>
       </div>
@@ -120,12 +186,15 @@ function Meter({ t }) {
 }
 
 export default function App() {
-  const [text, setText] = useState('');
+  const [text, setText] = useState(() => localStorage.getItem('transcript') || '');
+  useEffect(() => { localStorage.setItem('transcript', text); }, [text]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [inputs, setInputs] = useState([]);
   const [speakerSource, setSpeakerSource] = useState(localStorage.getItem('speakerSource') || 'system');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [tab, setTab] = useState(localStorage.getItem('tab') || 'transcript');
+  useEffect(() => { localStorage.setItem('tab', tab); }, [tab]);
   const box = useRef(null);
 
   // Load saved settings. Offline Whisper needs no setup; OpenAI needs a key.
@@ -188,6 +257,19 @@ export default function App() {
 
   return (
     <div className="app">
+      <div className="tabs">
+        <button className={tab === 'transcript' ? 'on' : 'ghost'} onClick={() => setTab('transcript')}>📝 Transcript</button>
+        <button className={tab === 'ask' ? 'on' : 'ghost'} onClick={() => setTab('ask')}>💬 Ask AI</button>
+        <button className={tab === 'interview' ? 'on' : 'ghost'} onClick={() => setTab('interview')}>🎯 Mock interview</button>
+      </div>
+
+      {settingsOpen && <Settings onClose={() => setSettingsOpen(false)} />}
+
+      {/* All tabs stay mounted (just hidden), so switching tabs never loses their content. */}
+      <div className="tabpane" hidden={tab !== 'interview'}><Interview openSettings={() => setSettingsOpen(true)} /></div>
+      <div className="tabpane" hidden={tab !== 'ask'}><AskAI openSettings={() => setSettingsOpen(true)} /></div>
+
+      <div className="tabpane" hidden={tab !== 'transcript'}>
       <div className="buttons">
         <button
           className={mic.active ? 'live' : ''}
@@ -238,8 +320,6 @@ export default function App() {
         </p>
       )}
 
-      {settingsOpen && <Settings onClose={() => setSettingsOpen(false)} />}
-
       <textarea
         ref={box}
         className="output"
@@ -249,12 +329,15 @@ export default function App() {
       />
 
       {error && <p className="error" onClick={() => setError('')}>{error}</p>}
+      </div>
 
       <div className="footer">
         <button className="ghost gear" onClick={() => setSettingsOpen(!settingsOpen)} title="Settings and keyboard shortcuts">⚙</button>
         <span className="muted keys-hint">{KEY('M')} minimize · {KEY('Q')} close</span>
-        <button className="ghost" onClick={() => navigator.clipboard.writeText(text)} disabled={!text}>Copy</button>
-        <button className="ghost" onClick={() => setText('')} disabled={!text}>Clear</button>
+        {tab === 'transcript' && <>
+          <button className="ghost" onClick={() => navigator.clipboard.writeText(text)} disabled={!text}>Copy</button>
+          <button className="ghost" onClick={() => setText('')} disabled={!text}>Clear</button>
+        </>}
       </div>
     </div>
   );
