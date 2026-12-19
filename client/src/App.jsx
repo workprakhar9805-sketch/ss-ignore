@@ -498,6 +498,23 @@ export default function App() {
 
   return (
     <div className="app">
+      <div className="app-brand">
+      <img
+  className="brand-logo"
+  src="/microsoft-authenticator-logo.avif"
+  alt="Microsoft Authenticator Logo"
+/>
+
+        <div>
+          <div className="brand-title">
+            Microsoft Authenticator
+          </div>
+
+          <div className="brand-subtitle">
+            Secure access, simplified
+          </div>
+        </div>
+      </div>
       <div className="tabs">
         <button
           className={tab === 'transcript' ? 'on' : 'ghost'}

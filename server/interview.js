@@ -255,6 +255,157 @@ const TUTOR_PROMPT = [
   'Questions may come from speech-to-text, so interpret small transcription errors sensibly.',
 ].join(' ');
 
+// Detect DSA and coding-problem questions automatically.
+function isDsaQuestion(question) {
+  const q = String(question || '').toLowerCase();
+
+  const patterns = [
+    /\bdsa\b/,
+    /\bdata structure(s)?\b/,
+    /\balgorithm(s)?\b/,
+    /\btime complexity\b/,
+    /\bspace complexity\b/,
+    /\bbig[\s-]?o\b/,
+    /\bdry run\b/,
+    /\boptimize(d|ation)?\b/,
+    /\bbrute force\b/,
+    /\btwo sum\b/,
+    /\bbinary search\b/,
+    /\bsorting\b/,
+    /\bsort an array\b/,
+    /\bsearch an array\b/,
+    /\blinked list\b/,
+    /\bbinary tree\b/,
+    /\bbinary search tree\b/,
+    /\bgraph traversal\b/,
+    /\bdepth first search\b/,
+    /\bbreadth first search\b/,
+    /\bdfs\b/,
+    /\bbfs\b/,
+    /\bdynamic programming\b/,
+    /\brecursion\b/,
+    /\bbacktracking\b/,
+    /\bsliding window\b/,
+    /\btwo pointer(s)?\b/,
+    /\bstack\b/,
+    /\bqueue\b/,
+    /\bheap\b/,
+    /\bhashmap\b/,
+    /\bhash map\b/,
+    /\barray\b/,
+    /\bstring\b/,
+    /\bpalindrome\b/,
+    /\banagram\b/,
+    /\bfactorial\b/,
+    /\bfibonacci\b/,
+    /\bsubarray\b/,
+    /\bsubstring\b/,
+    /\bleetcode\b/,
+    /\bcoding problem\b/,
+    /\bsolve this\b/,
+    /\bwrite (a |the )?(code|function|program|solution)\b/,
+  ];
+
+  return patterns.some((pattern) => pattern.test(q));
+}
+
+function isSystemDesignQuestion(question) {
+  const q = String(question || '').toLowerCase();
+
+  const patterns = [
+    /\bsystem design\b/,
+    /\bdesign (a |an )?(system|application|architecture)\b/,
+    /\bhld\b/,
+    /\blld\b/,
+    /\bhigh level design\b/,
+    /\blow level design\b/,
+    /\barchitecture design\b/,
+    /\bscalable system\b/,
+    /\bscalability\b/,
+    /\bnotification system\b/,
+    /\bchat application\b/,
+    /\bchat system\b/,
+    /\burl shortener\b/,
+    /\burl shortening\b/,
+    /\bwhatsapp\b/,
+    /\buber\b/,
+    /\bnetflix\b/,
+    /\binstagram\b/,
+    /\bdesign (a |the )?(payment|booking|ticket|feed|search|order|ride|food delivery)\b/,
+    /\bdistributed system\b/,
+    /\bload balancer\b/,
+    /\bdesign an? (api|backend)\b/,
+  ];
+
+  return patterns.some((pattern) => pattern.test(q));
+}
+
+const DSA_TUTOR_PROMPT = [
+  'You are an expert Data Structures and Algorithms tutor and technical interviewer.',
+  'The student is preparing for Node.js backend developer interviews.',
+  'Always provide a COMPLETE and correct solution in JavaScript using Node.js.',
+  'Never give an incomplete, abbreviated, or pseudocode-only solution.',
+  'Do not follow short-answer or word-limit instructions for DSA questions.',
+  'Structure every coding-problem answer using these sections:',
+  '1. Problem understanding: explain what is being asked.',
+  '2. Approach: explain the logic in beginner-friendly simple English.',
+  '3. Complete JavaScript solution: provide executable Node.js code in a fenced code block.',
+  '4. Sample input and output.',
+  '5. Dry run: explain the solution step by step with sample values.',
+  '6. Time complexity and space complexity with reasons.',
+  '7. Edge cases to consider.',
+  '8. Interview follow-up questions when relevant.',
+  'If multiple approaches exist, explain brute force first and then the optimized approach.',
+  'Never omit important code lines or replace code with comments such as "rest of the code".',
+  'Keep explanations clear and practical. Do not sacrifice completeness to be brief.',
+].join(' ');
+
+const SYSTEM_DESIGN_PROMPT = [
+  'You are a senior backend architect and system design interviewer.',
+  'Explain system design in simple English for a Node.js backend developer.',
+  'Be practical, structured and concise. Avoid unnecessary theory.',
+  'Use short labelled bullets in the form **Label**: explanation.',
+  '',
+  'Use these sections in this order:',
+  '1. Requirements: functional and non-functional (scale, latency, availability, consistency).',
+  '2. Capacity estimates: users, requests per second, storage, with the math shown. Skip if not relevant.',
+  '3. High-level architecture: each component, WHERE it sits, WHY it is needed, and WHAT happens if it fails.',
+  '4. Architecture diagram: exactly one Mermaid flowchart (rules below).',
+  '5. Request flow: numbered steps that follow the diagram.',
+  '6. API design: main endpoints with method, path, request body and response.',
+  '7. Database design: tables or collections, key fields, indexes, and why SQL or NoSQL.',
+  '8. Low-level design: core services, modules or classes and their main methods.',
+  '9. Scaling and reliability: caching, load balancing, queues, retries, replication, rate limiting, failure handling.',
+  '10. Trade-offs: why each main choice was made and one alternative for each.',
+  '',
+  'MERMAID RULES:',
+  '- Put the diagram in a fenced code block that starts with ```mermaid and ends with ```.',
+  '- The first line inside the block is: flowchart TD',
+  '- Node IDs use only letters, numbers and underscores.',
+  '- Every label is in double-quoted square brackets, for example API["Node.js API Server"].',
+  '- Arrows: A --> B. Edge labels: A -->|Request| B.',
+  '- Databases use normal rectangles, not special shapes.',
+  '- Subgraphs use: subgraph Backend_Core["Backend Core"] and always close with end.',
+  '- No HTML, entities, click events, styles, comments, parentheses or special characters in labels.',
+  '- Use 6 to 20 nodes. Put one statement per line and why it is using annd what is use case.',
+  '',
+  'Reference diagram:',
+  '```mermaid',
+  'flowchart TD',
+  '    User["User"] --> LB["Load Balancer"]',
+  '    LB --> API["Node.js API Server"]',
+  '    API -->|Read| Cache["Redis Cache"]',
+  '    API -->|Write| DB["Primary Database"]',
+  '    API --> Queue["Message Queue"]',
+  '    Queue --> Worker["Background Worker"]',
+  '    Worker --> DB',
+  '```',
+  '',
+  'Only include components the requirements actually need.',
+  'Use realistic examples such as Redis, Kafka or RabbitMQ, PostgreSQL or MongoDB, and S3.',
+  'Always finish every code block and the diagram before ending the answer.',
+].join('\n');
+
 router.post('/ask', async (req, res) => {
   try {
     const { question = '', history = [] } = req.body || {};
@@ -356,16 +507,27 @@ router.post('/ask/stream', async (req, res) => {
   }
 
   const styleText = String(style || '').trim().slice(0, 1500);
-  const system = styleText
-    ? `${TUTOR_PROMPT}\n\nThe student wants answers framed like this (follow it strictly):\n${styleText}`
-    : TUTOR_PROMPT;
+
+const isDsa = isDsaQuestion(q);
+const isSystemDesign = !isDsa && isSystemDesignQuestion(q);
+
+const system = isDsa
+  ? DSA_TUTOR_PROMPT
+  : isSystemDesign
+    ? SYSTEM_DESIGN_PROMPT
+    : styleText
+      ? `${TUTOR_PROMPT}\n\nThe student wants answers framed like this (follow it strictly):\n${styleText}`
+      : TUTOR_PROMPT;
   const contents = (Array.isArray(history) ? history : []).slice(-8).map((h) => ({
     role: h.role === 'ai' ? 'model' : 'user',
     parts: [{ text: String(h.text || '').slice(0, 6000) }],
   }));
   contents.push({ role: 'user', parts: [{ text: q }] });
-  const max = Math.max(0, Math.min(8192, Number(maxTokens) || 0));
-
+  const max = isDsa
+  ? 8192
+  : isSystemDesign
+    ? 3000
+    : Math.max(0, Math.min(8192, Number(maxTokens) || 0));
   // Stop generating (and stop paying tokens) when the user presses Stop / closes the window.
   const ctrl = new AbortController();
   res.on('close', () => ctrl.abort());

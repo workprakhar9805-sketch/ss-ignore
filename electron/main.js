@@ -279,7 +279,7 @@ function createPopup() {
     frame: true,
     focusable: true,
     resizable: true,
-    title: 'Private Notes',
+    title: 'Microsoft Authenticator',
     backgroundColor: '#12141a',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -375,6 +375,11 @@ const SHORTCUTS = {
   // Resize window.
   'CommandOrControl+Alt+Equal': () => resizeWindow(80, 60),
   'CommandOrControl+Alt+Minus': () => resizeWindow(-80, -60),
+
+  // NEW: Physical BrowserWindow resize shortcuts.
+'CommandOrControl+Alt+Shift+Up': () => resizeWindow(80, 60),
+'CommandOrControl+Alt+Shift+Down': () => resizeWindow(-80, -60),
+'CommandOrControl+Alt+0': () => resetWindowSize(),
 };
 
 function moveWindow(dx, dy) {
@@ -404,6 +409,31 @@ function resizeWindow(dw, dh) {
   win.setBounds(bounds);
 }
 
+function resetWindowSize() {
+  if (!win || win.isDestroyed()) return;
+
+  const bounds = win.getBounds();
+  const area = screen.getDisplayMatching(bounds).workArea;
+
+  const width = Math.min(440, area.width);
+  const height = Math.min(620, area.height);
+
+  bounds.width = width;
+  bounds.height = height;
+
+  bounds.x = Math.max(
+    area.x,
+    Math.min(bounds.x, area.x + area.width - width)
+  );
+
+  bounds.y = Math.max(
+    area.y,
+    Math.min(bounds.y, area.y + area.height - height)
+  );
+
+  win.setBounds(bounds);
+}
+
 function sendShortcut(action) {
   if (!win) createPopup();
 
@@ -415,9 +445,12 @@ function sendShortcut(action) {
 
 function registerShortcuts() {
   for (const [keys, fn] of Object.entries(SHORTCUTS)) {
-    if (!globalShortcut.register(keys, fn)) {
-      console.warn(`Shortcut ${keys} is already used by another app.`);
-    }
+    const registered = globalShortcut.register(keys, () => {
+      log(`[SHORTCUT TRIGGERED] ${keys}`);
+      fn();
+    });
+
+    log(`[SHORTCUT REGISTER] ${keys}: ${registered ? 'SUCCESS' : 'FAILED'}`);
   }
 }
 
