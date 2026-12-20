@@ -8,6 +8,7 @@ import Markdown, { speakable } from './Markdown.jsx';
 import { geminiHeaders, modelLabel } from './Interview.jsx';
 
 const AUTO_SEND_MS = 2500;
+const SYSTEM_LISTEN_SEND_MS = 2000;
 
 export const STYLE_PRESETS = {
   short: {
@@ -53,7 +54,6 @@ export default function AskAI({
   speakerSource = 'system',
 }) {
   const [question, setQuestion] = useState('');
-
   const [chats, setChats] = useState([]);
   const [currentId, setCurrentId] = useState(null);
   const [loaded, setLoaded] = useState(false);
@@ -77,6 +77,17 @@ export default function AskAI({
   const abortRef = useRef(null);
   const timer = useRef(null);
   const sendRef = useRef(() => {});
+  const loadingRef = useRef(false);
+  const chatRef = useRef(chat);
+
+  chatRef.current = chat;
+
+  const systemListenTimerRef = useRef(null);
+  const systemQuestionRef = useRef('');
+  const pendingSystemQuestionsRef = useRef([]);
+
+  const [systemListenActive, setSystemListenActive] = useState(false);
+  const systemListenToggleRef = useRef(() => {});
 
   const [showStyle, setShowStyle] = useState(false);
 
@@ -113,7 +124,6 @@ export default function AskAI({
     }
   };
 
-  // Copy answer with fallback for environments where Clipboard API is unavailable.
   const copyAnswer = async (text, index) => {
     try {
       if (navigator.clipboard?.writeText) {
@@ -133,6 +143,7 @@ export default function AskAI({
       }
 
       setCopiedIndex(index);
+
       setTimeout(() => {
         setCopiedIndex((current) =>
           current === index ? null : current
@@ -158,8 +169,72 @@ export default function AskAI({
     }
   };
 
+  // Existing Mic and Speaker transcribers.
   const mic = useTranscriber(handleVoiceText, setError);
   const speaker = useTranscriber(handleVoiceText, setError);
+
+  // Independent System Listen transcriber.
+  const systemListener = useTranscriber(
+    (text) => {
+      if (!text?.trim()) return;
+
+      systemQuestionRef.current = systemQuestionRef.current
+        ? `${systemQuestionRef.current} ${text.trim()}`
+        : text.trim();
+
+      setQuestion(systemQuestionRef.current);
+
+      clearTimeout(systemListenTimerRef.current);
+
+      systemListenTimerRef.current = setTimeout(() => {
+        const finalQuestion = systemQuestionRef.current.trim();
+
+        if (!finalQuestion) return;
+
+        systemQuestionRef.current = '';
+        setQuestion('');
+
+        if (loadingRef.current) {
+          pendingSystemQuestionsRef.current.push(finalQuestion);
+          return;
+        }
+
+        sendRef.current(finalQuestion);
+      }, SYSTEM_LISTEN_SEND_MS);
+    },
+    setError,
+    {
+      pauseCutMs: 3000,
+      maxPieceMs: 60000,
+    }
+  );
+
+  const toggleSystemListen = () => {
+    if (systemListener.active) {
+      clearTimeout(systemListenTimerRef.current);
+
+      systemQuestionRef.current = '';
+      pendingSystemQuestionsRef.current = [];
+
+      systemListener.stop();
+      setSystemListenActive(false);
+      setQuestion('');
+      return;
+    }
+
+    if (mic.active) mic.stop();
+    if (speaker.active) speaker.stop();
+
+    systemQuestionRef.current = '';
+    pendingSystemQuestionsRef.current = [];
+
+    setError('');
+
+    // Capture system loopback audio, not the physical microphone.
+    systemListener.start(getSpeakerStream('system'));
+    setSystemListenActive(true);
+  };
+  systemListenToggleRef.current = toggleSystemListen;
 
   useEffect(() => {
     const handleShortcut = (e) => {
@@ -320,9 +395,13 @@ export default function AskAI({
   useEffect(() => {
     return () => {
       clearTimeout(timer.current);
+      clearTimeout(systemListenTimerRef.current);
+
       window.speechSynthesis?.cancel();
+
       mic.stop();
       speaker.stop();
+      systemListener.stop();
     };
   }, []);
 
@@ -335,14 +414,15 @@ export default function AskAI({
         : question
     ).trim();
 
-    if (!q || loading) return;
+    if (!q || loadingRef.current) return;
 
     setQuestion('');
     setError('');
 
     window.speechSynthesis?.cancel();
 
-    const history = chat.map(({ role, text }) => ({
+    // Read latest chat history, including previous follow-up answers.
+    const history = chatRef.current.map(({ role, text }) => ({
       role,
       text,
     }));
@@ -353,6 +433,7 @@ export default function AskAI({
     });
 
     setLoading(true);
+    loadingRef.current = true;
 
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -434,6 +515,20 @@ export default function AskAI({
     } finally {
       abortRef.current = null;
       setLoading(false);
+      loadingRef.current = false;
+
+      // Send queued system questions one by one.
+      if (
+        pendingSystemQuestionsRef.current.length > 0 &&
+        systemListener.active
+      ) {
+        const nextQuestion =
+          pendingSystemQuestionsRef.current.shift();
+
+        setTimeout(() => {
+          sendRef.current(nextQuestion);
+        }, 100);
+      }
     }
   };
 
@@ -443,9 +538,13 @@ export default function AskAI({
 
   useEffect(() => {
     const unsubscribe = window.popup?.onShortcut?.(async (action) => {
+      if (action === 'system-listen') {
+        systemListenToggleRef.current();
+        return;
+      }
       if (action !== 'screen-question') return;
 
-      if (loading) {
+      if (loadingRef.current) {
         setError('Please wait for the current answer to finish.');
         return;
       }
@@ -472,7 +571,7 @@ export default function AskAI({
     });
 
     return () => unsubscribe?.();
-  }, [loading]);
+  }, []);
 
   return (
     <div className="iv">
@@ -699,6 +798,16 @@ export default function AskAI({
             🔊 {speaker.active ? 'Stop Speaker' : 'Speaker'}
           </button>
 
+          <button
+            className={systemListenActive ? 'live' : ''}
+            onClick={toggleSystemListen}
+            title="Listen to system audio and answer automatically"
+          >
+            {systemListenActive
+              ? '■ Stop System Listen'
+              : '🎧 System Listen'}
+          </button>
+
           {loading ? (
             <button className="live" onClick={stop}>
               ■ Stop
@@ -733,6 +842,12 @@ export default function AskAI({
         {speaker.active && (
           <p className="muted">
             🔊 Speaker: {speaker.status || 'listening…'}
+          </p>
+        )}
+
+        {systemListenActive && (
+          <p className="muted">
+            🎧 System Listen: {systemListener.status || 'listening to system audio…'}
           </p>
         )}
       </div>

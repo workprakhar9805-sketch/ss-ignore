@@ -365,6 +365,7 @@ const SHORTCUTS = {
   'CommandOrControl+Alt+1': () => sendShortcut('mic'),
   'CommandOrControl+Alt+2': () => sendShortcut('speaker'),
   'CommandOrControl+Alt+3': () => sendShortcut('ss'),
+  'CommandOrControl+Shift+L': () => sendShortcut('system-listen'),
 
   // Move window.
   'CommandOrControl+Alt+Up': () => moveWindow(0, -40),
