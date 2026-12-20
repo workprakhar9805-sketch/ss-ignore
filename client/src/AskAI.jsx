@@ -9,7 +9,6 @@ import { geminiHeaders, modelLabel } from './Interview.jsx';
 
 const AUTO_SEND_MS = 2500;
 
-// Answer-style presets.
 export const STYLE_PRESETS = {
   short: {
     label: 'Short',
@@ -55,7 +54,6 @@ export default function AskAI({
 }) {
   const [question, setQuestion] = useState('');
 
-  // Chat history
   const [chats, setChats] = useState([]);
   const [currentId, setCurrentId] = useState(null);
   const [loaded, setLoaded] = useState(false);
@@ -98,6 +96,8 @@ export default function AskAI({
     )
   );
 
+  const [copiedIndex, setCopiedIndex] = useState(null);
+
   useEffect(() => {
     localStorage.setItem('ask.styleKey', styleKey);
     localStorage.setItem('ask.styleText', styleText);
@@ -113,11 +113,39 @@ export default function AskAI({
     }
   };
 
-  // Auto-send setting
+  // Copy answer with fallback for environments where Clipboard API is unavailable.
+  const copyAnswer = async (text, index) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+
+        const success = document.execCommand('copy');
+        document.body.removeChild(textarea);
+
+        if (!success) throw new Error('Copy failed');
+      }
+
+      setCopiedIndex(index);
+      setTimeout(() => {
+        setCopiedIndex((current) =>
+          current === index ? null : current
+        );
+      }, 1500);
+    } catch {
+      setError('Unable to copy. Please select and copy the answer manually.');
+    }
+  };
+
   const autoSendRef = useRef(autoSend);
   autoSendRef.current = autoSend;
 
-  // Common handler for microphone and system audio.
   const handleVoiceText = (t) => {
     setQuestion((q) => (q ? `${q} ${t}` : t));
 
@@ -130,13 +158,9 @@ export default function AskAI({
     }
   };
 
-  // Microphone input
   const mic = useTranscriber(handleVoiceText, setError);
-
-  // System audio input
   const speaker = useTranscriber(handleVoiceText, setError);
 
-  // Keyboard shortcuts
   useEffect(() => {
     const handleShortcut = (e) => {
       if (!e.metaKey || !e.shiftKey) return;
@@ -171,7 +195,6 @@ export default function AskAI({
     };
   }, [mic.active, speaker.active, speakerSource]);
 
-  // Load chat history
   useEffect(() => {
     (window.popup?.loadStore?.('ask-history') ||
       Promise.resolve(null)
@@ -185,7 +208,6 @@ export default function AskAI({
     });
   }, []);
 
-  // Save chat history
   useEffect(() => {
     if (loaded) {
       window.popup?.saveStore?.('ask-history', {
@@ -195,11 +217,9 @@ export default function AskAI({
     }
   }, [chats, currentId, loaded]);
 
-  // Current chat reference
   const idRef = useRef(currentId);
   idRef.current = currentId;
 
-  // Add message
   const pushMessage = (msg) => {
     let id = idRef.current;
 
@@ -239,7 +259,6 @@ export default function AskAI({
     });
   };
 
-  // Update last message while AI streams
   const updateLastMessage = (patch) =>
     setChats((all) =>
       all.map((c) =>
@@ -284,7 +303,6 @@ export default function AskAI({
     }
   };
 
-  // Save settings
   useEffect(() => {
     localStorage.setItem('ask.voice', voice ? 'on' : 'off');
   }, [voice]);
@@ -299,7 +317,6 @@ export default function AskAI({
     }
   }, [chat, loading]);
 
-  // Cleanup
   useEffect(() => {
     return () => {
       clearTimeout(timer.current);
@@ -309,8 +326,6 @@ export default function AskAI({
     };
   }, []);
 
-  // Send question to AI.
-  // Accepts either manually typed text or an external question.
   const send = async (questionOverride) => {
     clearTimeout(timer.current);
 
@@ -424,10 +439,8 @@ export default function AskAI({
 
   const stop = () => abortRef.current?.abort();
 
-  // Keep latest send function available to shortcut and voice handlers.
   sendRef.current = send;
 
-  // Listen for the screen-question shortcut from Electron.
   useEffect(() => {
     const unsubscribe = window.popup?.onShortcut?.(async (action) => {
       if (action !== 'screen-question') return;
@@ -464,13 +477,13 @@ export default function AskAI({
   return (
     <div className="iv">
       <div className="iv-bar">
-        <span className="muted">
+        <span className="muted iv-chat-title">
           {current
             ? current.title
             : 'New chat: ask by typing or with 🎤'}
         </span>
 
-        <label className="check" title="Read answers aloud">
+        <label className="check iv-compact-control" title="Read answers aloud">
           <input
             type="checkbox"
             checked={voice}
@@ -480,7 +493,7 @@ export default function AskAI({
         </label>
 
         <button
-          className="ghost small"
+          className="ghost small iv-compact-control"
           onClick={() => setShowStyle(!showStyle)}
           title="How answers should be framed"
         >
@@ -488,18 +501,18 @@ export default function AskAI({
         </button>
 
         <button
-          className="ghost small"
+          className="ghost small iv-compact-control"
           onClick={() => setShowHistory(!showHistory)}
         >
           🕘 History ({chats.length})
         </button>
 
         <button
-          className="ghost small"
+          className="ghost small iv-compact-control"
           onClick={newChat}
           disabled={!currentId}
         >
-          ＋ New chat
+          ＋ New
         </button>
       </div>
 
@@ -623,16 +636,9 @@ export default function AskAI({
               <div className="row-mini">
                 <button
                   className="ghost tiny"
-                  onClick={() => navigator.clipboard.writeText(m.text)}
+                  onClick={() => copyAnswer(m.text, i)}
                 >
-                  Copy
-                </button>
-
-                <button
-                  className="ghost tiny"
-                  onClick={() => speak(m.text, true)}
-                >
-                  🔈 Read
+                  {copiedIndex === i ? '✓ Copied' : 'Copy'}
                 </button>
 
                 {m.model && (
@@ -673,7 +679,6 @@ export default function AskAI({
         />
 
         <div className="row">
-          {/* Microphone button */}
           <button
             className={mic.active ? 'live' : ''}
             onClick={() =>
@@ -683,7 +688,6 @@ export default function AskAI({
             🎤 {mic.active ? 'Stop Mic' : 'Speak'}
           </button>
 
-          {/* System audio button */}
           <button
             className={speaker.active ? 'live' : ''}
             onClick={() =>
