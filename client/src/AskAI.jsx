@@ -8,36 +8,40 @@ import Markdown, { speakable } from './Markdown.jsx';
 import { geminiHeaders, modelLabel } from './Interview.jsx';
 
 const AUTO_SEND_MS = 2500;
-const SYSTEM_LISTEN_SEND_MS = 2000;
+const SYSTEM_LISTEN_SEND_MS = 1000;
 
 export const STYLE_PRESETS = {
   short: {
     label: 'Short',
-    maxTokens: 300,
-    text: 'Answer in at most 5 short bullet points (under 120 words). Add code only if it is essential, max 10 lines.',
+    maxTokens: 1200,
+    text: 'Give a concise but complete answer. Use short explanations and relevant examples.',
   },
   interview: {
     label: 'Interview-style',
-    maxTokens: 500,
-    text: 'Answer the way a strong candidate would say it in an interview: a 1-line definition, 3-4 key points, one real-world example, and the time/space complexity or trade-offs if relevant. Under 180 words.',
+    maxTokens: 2500,
+    text: 'Answer like a strong backend developer in an interview. Give a clear definition, important points, practical example and relevant trade-offs.',
   },
   detailed: {
     label: 'Detailed',
-    maxTokens: 1500,
-    text: 'Explain thoroughly with headings, bullet points, a code example and common pitfalls.',
+    maxTokens: 4096,
+    text: 'Explain thoroughly with headings, bullet points, examples, code and common pitfalls.',
   },
   custom: {
     label: 'Custom',
-    maxTokens: 500,
+    maxTokens: 2000,
     text: '',
   },
 };
 
 const LENGTHS = [
-  [300, 'Short (~200 words)'],
-  [600, 'Medium (~400 words)'],
-  [1500, 'Long'],
-  [0, 'No limit'],
+  [300, 'Short (300 tokens)'],
+  [600, 'Medium (600 tokens)'],
+  [1200, 'Short+ (1200 tokens)'],
+  [1500, 'Long (1500 tokens)'],
+  [2000, 'Custom default (2000 tokens)'],
+  [2500, 'Interview (2500 tokens)'],
+  [4096, 'Detailed (4096 tokens)'],
+  [0, 'Provider default'],
 ];
 
 function speak(text, on) {
@@ -204,7 +208,7 @@ export default function AskAI({
     },
     setError,
     {
-      pauseCutMs: 3000,
+      pauseCutMs: 1500,
       maxPieceMs: 60000,
     }
   );
@@ -234,8 +238,10 @@ export default function AskAI({
     systemListener.start(getSpeakerStream('system'));
     setSystemListenActive(true);
   };
+
   systemListenToggleRef.current = toggleSystemListen;
 
+  // Existing Mic and Speaker shortcuts.
   useEffect(() => {
     const handleShortcut = (e) => {
       if (!e.metaKey || !e.shiftKey) return;
@@ -269,6 +275,34 @@ export default function AskAI({
       window.removeEventListener('keydown', handleShortcut);
     };
   }, [mic.active, speaker.active, speakerSource]);
+
+  // Regenerate shortcut: Cmd + Shift + G / Ctrl + Shift + G.
+  useEffect(() => {
+    const handleRegenerateShortcut = (e) => {
+      const modifierPressed = e.metaKey || e.ctrlKey;
+
+      if (
+        modifierPressed &&
+        e.shiftKey &&
+        e.code === 'KeyG'
+      ) {
+        e.preventDefault();
+
+        if (loadingRef.current) return;
+
+        regenerateRef.current();
+      }
+    };
+
+    window.addEventListener('keydown', handleRegenerateShortcut);
+
+    return () => {
+      window.removeEventListener(
+        'keydown',
+        handleRegenerateShortcut
+      );
+    };
+  }, []);
 
   useEffect(() => {
     (window.popup?.loadStore?.('ask-history') ||
@@ -366,6 +400,8 @@ export default function AskAI({
 
   const newChat = () => {
     setCurrentId(null);
+    idRef.current = null;
+    chatRef.current = [];
     setShowHistory(false);
     window.speechSynthesis?.cancel();
   };
@@ -375,6 +411,8 @@ export default function AskAI({
 
     if (id === currentId) {
       setCurrentId(null);
+      idRef.current = null;
+      chatRef.current = [];
     }
   };
 
@@ -387,10 +425,14 @@ export default function AskAI({
   }, [autoSend]);
 
   useEffect(() => {
-    if (listRef.current) {
+    const lastMessage = chat[chat.length - 1];
+
+    // Scroll only when a new AI answer is added.
+    // Do not scroll during answer streaming.
+    if (lastMessage?.role === 'ai' && listRef.current) {
       listRef.current.scrollTop = listRef.current.scrollHeight;
     }
-  }, [chat, loading]);
+  }, [chat.length]);
 
   useEffect(() => {
     return () => {
@@ -421,16 +463,25 @@ export default function AskAI({
 
     window.speechSynthesis?.cancel();
 
-    // Read latest chat history, including previous follow-up answers.
-    const history = chatRef.current.map(({ role, text }) => ({
-      role,
-      text,
-    }));
+    // Read latest chat history.
+// Send only the latest 10 messages to reduce request size.
+const history = chatRef.current
+  .slice(-10)
+  .map(({ role, text }) => ({
+    role: role === 'you' ? 'user' : role,
+    text: text.slice(0, 4000),
+  }));
 
     pushMessage({
       role: 'you',
       text: q,
     });
+
+    // Keep local chat reference in sync immediately.
+    chatRef.current = [
+      ...chatRef.current,
+      { role: 'you', text: q },
+    ];
 
     setLoading(true);
     loadingRef.current = true;
@@ -448,7 +499,34 @@ export default function AskAI({
         body: JSON.stringify({
           question: q,
           history,
-          style: styleText,
+          style: `${styleText}
+
+GENERAL ANSWER RULES:
+- Answer only what the user asked.
+- Use simple, clear English.
+- Give a direct answer first, then explain.
+- Use meaningful headings wherever helpful.
+- Include practical examples when relevant.
+- Never invent project experience or facts.
+- Keep answers consistent with previous conversation context.
+- For follow-up questions, answer the exact follow-up.
+- Always put code inside properly formatted Markdown code blocks.
+- Start code fences on a new line.
+- Preserve code indentation and line breaks.
+
+CATEGORY-SPECIFIC RULES:
+- DSA: Always provide two complete JavaScript solutions: Brute Force and Optimized. Explain both line by line, include sample input/output, dry runs, time and space complexity, edge cases, and interview cross-questions.
+- THEORY: Explain definition, how it works, important components, practical example, benefits, and limitations wherever relevant.
+- SYSTEM DESIGN: Explain requirements, HLD architecture, components, request flow, database, caching, scaling, bottlenecks, and trade-offs. Include a Mermaid diagram when useful.
+- DATABASE: Provide the SQL or MongoDB query first, followed by explanation, sample data/output, and optimization where relevant.
+- SECURITY: Give practical security measures, implementation examples, common vulnerabilities, and prevention techniques.
+
+FORMATTING:
+- Do not unnecessarily restrict answers to 5 bullet points.
+- Do not omit required solutions or explanations just to keep answers short.
+- Keep answers focused on the question.
+- Never intentionally truncate code examples.`,
+
           maxTokens,
         }),
         signal: ctrl.signal,
@@ -471,6 +549,11 @@ export default function AskAI({
         streaming: true,
       });
 
+      chatRef.current = [
+        ...chatRef.current,
+        { role: 'ai', text: '', model, streaming: true },
+      ];
+
       gotAnswer = true;
 
       const reader = res.body.getReader();
@@ -485,11 +568,21 @@ export default function AskAI({
 
         updateLastMessage({ text: answer });
       }
+      // Flush any remaining decoded characters.
+answer += decoder.decode();
+
+updateLastMessage({ text: answer });
 
       updateLastMessage({
         text: answer || '(empty answer)',
         streaming: false,
       });
+
+      chatRef.current = chatRef.current.map((m, i) =>
+        i === chatRef.current.length - 1
+          ? { ...m, text: answer || '(empty answer)', streaming: false }
+          : m
+      );
 
       speak(answer, voice);
     } catch (err) {
@@ -499,16 +592,30 @@ export default function AskAI({
             text: `${answer}\n\n*(stopped)*`,
             streaming: false,
           });
+
+          chatRef.current = chatRef.current.map((m, i) =>
+            i === chatRef.current.length - 1
+              ? { ...m, text: `${answer}\n\n*(stopped)*`, streaming: false }
+              : m
+          );
         } else {
           dropLastMessage();
+          chatRef.current = chatRef.current.slice(0, -1);
         }
       } else {
         setError(err.message);
 
         if (gotAnswer) {
           updateLastMessage({ streaming: false });
+
+          chatRef.current = chatRef.current.map((m, i) =>
+            i === chatRef.current.length - 1
+              ? { ...m, streaming: false }
+              : m
+          );
         } else {
           dropLastMessage();
+          chatRef.current = chatRef.current.slice(0, -1);
           setQuestion(q);
         }
       }
@@ -536,12 +643,75 @@ export default function AskAI({
 
   sendRef.current = send;
 
+  // Regenerate the latest AI answer using the same question and history.
+  const regenerate = () => {
+    if (loadingRef.current) return;
+
+    const messages = chatRef.current;
+
+    if (!messages.length) {
+      setError('No previous answer available.');
+      return;
+    }
+
+    const aiIndex = messages.length - 1;
+
+    if (messages[aiIndex]?.role !== 'ai') {
+      setError('No previous AI answer available to regenerate.');
+      return;
+    }
+
+    // Find the user question associated with the latest AI answer.
+    let userIndex = -1;
+
+    for (let i = aiIndex - 1; i >= 0; i--) {
+      if (messages[i].role === 'you') {
+        userIndex = i;
+        break;
+      }
+    }
+
+    if (userIndex === -1) {
+      setError('Previous question not found.');
+      return;
+    }
+
+    const previousQuestion = messages[userIndex].text;
+
+    // Remove the previous question and its AI answer.
+    const previousMessages = messages.slice(0, userIndex);
+
+    // Update the refs immediately before calling send.
+    chatRef.current = previousMessages;
+
+    setChats((all) =>
+      all.map((c) =>
+        c.id === idRef.current
+          ? {
+              ...c,
+              messages: previousMessages,
+              updated: Date.now(),
+            }
+          : c
+      )
+    );
+
+    setError('');
+
+    // Generate the answer again.
+    sendRef.current(previousQuestion);
+  };
+
+  const regenerateRef = useRef(regenerate);
+  regenerateRef.current = regenerate;
+
   useEffect(() => {
     const unsubscribe = window.popup?.onShortcut?.(async (action) => {
       if (action === 'system-listen') {
         systemListenToggleRef.current();
         return;
       }
+
       if (action !== 'screen-question') return;
 
       if (loadingRef.current) {
@@ -676,6 +846,8 @@ export default function AskAI({
                 className="ghost history-title"
                 onClick={() => {
                   setCurrentId(c.id);
+                  idRef.current = c.id;
+                  chatRef.current = c.messages || [];
                   setShowHistory(false);
                 }}
               >
@@ -733,6 +905,17 @@ export default function AskAI({
 
             {m.role === 'ai' && !m.streaming && (
               <div className="row-mini">
+                {i === chat.length - 1 && (
+                  <button
+                    className="ghost tiny"
+                    onClick={regenerate}
+                    disabled={loading}
+                    title="Regenerate answer (⌘/Ctrl + Shift + G)"
+                  >
+                    ↻ Regenerate
+                  </button>
+                )}
+
                 <button
                   className="ghost tiny"
                   onClick={() => copyAnswer(m.text, i)}
