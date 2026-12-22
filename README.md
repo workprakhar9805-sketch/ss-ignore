@@ -133,3 +133,26 @@ Mic and Speaker use **Whisper running on your computer** (via transformers.js). 
 | ⌥⌘Q | Ctrl+Alt+Q | Close the app |
 
 They're also listed in ⚙ Settings. While the app runs it owns these keys, so another app that uses the same combo won't get it.
+
+## 🎯 Mock interview (AI interviewer)
+The **Mock interview** tab turns the app into a practice interviewer:
+1. Pick a topic (DSA, System design, Node.js, CS theory, HR, or custom) and a difficulty, then **Start interview**.
+2. The AI asks one question at a time (optionally read aloud).
+3. Answer with **🎤 Speak** (offline Whisper) or by typing, then **Send answer** (Cmd/Ctrl+Enter).
+4. You get feedback, a score out of 10 and a model answer, then the next question. **End & summary** gives an overall score, strengths and what to work on.
+
+Setup: get a free Gemini API key at https://aistudio.google.com and paste it in ⚙ Settings (saved only on this computer). Leave **Gemini model** on **Auto**: free quotas differ per model (`limit: 0` means that model has no free quota for your key), so the app lists the models your key can use and tries Flash-Lite, then Flash, then Gemma until one answers. Optional backup: a free **Groq** key (https://console.groq.com) is used if every Gemini model is out of quota. Only your own answers and the interviewer's questions are sent to Gemini.
+
+Note: the window is now a normal window, visible in screenshots and screen sharing.
+
+## 💬 Ask AI
+Ask your own question by typing or with **🎤 Speak**, for example "What is Node.js?", and get an explanation with bullet points and code examples (with Copy buttons). You can turn on 🔈 to have answers read aloud. With "Send automatically when I stop talking" on, a spoken question is sent about 2.5 s after you stop. Follow-up questions keep the context. It uses the same Gemini (Auto model) and Groq keys as Mock interview. Only what you type or say into this tab's mic is sent; Speaker and SS text are never sent to the AI.
+
+## Saved history
+- Switching tabs never clears anything; all tabs stay loaded.
+- **Ask AI** chats are saved to a file (macOS: `~/Library/Application Support/SS Popup/data/ask-history.json`). Use **🕘 History** to reopen or delete a past chat, and **＋ New chat** to start fresh.
+- The Transcript text and the current Mock interview session are also kept after you restart the app.
+
+## Ask AI: answer style and live answers
+- Answers now **stream in live**, word by word, instead of all at once after a few seconds. **■ Stop** ends an answer early (and stops using tokens).
+- **✏️ Style** sets how answers are framed: presets **Short**, **Interview-style**, **Detailed**, or write your own (e.g. "3 bullets, simple English, Java code only"). **Max length** caps the answer size (shorter = fewer tokens and faster).
