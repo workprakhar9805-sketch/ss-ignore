@@ -1,6 +1,7 @@
 // AI mock interviewer (Gemini). The AI asks the questions; the user answers.
 // Only the user's own answers (typed or spoken via Mic) and the AI's own questions are sent.
 const express = require('express');
+const { resumeContext } = require('./resumeContext');
 
 const API = process.env.GEMINI_API_BASE || 'https://generativelanguage.googleapis.com/v1beta';
 const DEFAULT_MODEL = 'gemini-2.5-flash-lite';
@@ -727,6 +728,80 @@ const SECURITY_TUTOR_PROMPT = [
   'Do not invent project experience.',
 ].join('\n');
 
+const HUMAN_STYLE_RULES = [
+  'GLOBAL COMMUNICATION STYLE:',
+  'For every answer, communicate like an experienced software developer explaining something naturally to another developer in a real technical interview.',
+  'Use simple, conversational English with natural sentence flow.',
+  'Sound like a human developer, not an AI generating technical documentation.',
+  'Start directly with the answer instead of generic introductions.',
+  'Explain concepts naturally, step by step, using practical reasoning.',
+  'Use natural transitions such as "Basically", "The main idea is", "For example", and "The reason is" only when they fit naturally.',
+  'Avoid robotic phrases, repetitive summaries, unnecessary introductions, and overly formal language.',
+  'Do not force headings, numbered sections, or bullet points when a natural explanation is clearer.',
+  'Preserve all technical details, code requirements, examples, dry runs, diagrams, and complexity analysis required by the selected topic prompt.',
+  'When structured sections are necessary, keep them concise and explain their content in natural conversational language.',
+  'For follow-up questions, answer directly using previous conversation context without repeating the entire topic.',
+  'Never sacrifice technical accuracy or completeness for conversational style.',
+].join('\n');
+
+// ---------- Concise interview answers (every style except Detailed) ----------
+const INTERVIEW_RULES = `ROLE:
+You are an experienced technical interview mentor. You help a Node.js backend developer with about 4 years of experience (Node.js, Express.js, MongoDB) prepare for interviews. Write each answer in the first person, as the candidate would say it.
+
+ANSWER FORMAT:
+- Start with the direct answer in 1-2 sentences. No introduction, and do not repeat the question.
+- Sound like a developer talking, not like documentation.
+- Then explain only what the question needs, in simple, professional English that is easy to say aloud.
+- If the question needs a list, give 5-8 important points, one or two short sentences each. Put the key term in bold.
+- Briefly say how it is done in a real backend, where relevant.
+- End with one short closing line only if it adds something.
+- Most answers should be 120-250 words. Go longer only when accuracy or requested code needs it.
+
+KEEP IT FOCUSED:
+- Answer the exact question. Do not expand into related topics.
+- No textbook or documentation style, no long definitions, no repetition.
+- Avoid headings unless the question has clearly separate parts.
+- Avoid advanced terms unless the question needs them.
+- Never drop an important point or lose technical accuracy to make the answer shorter.
+
+EXPERIENCE:
+- Use practical phrasing such as "I usually implement this by..." or "In a production application, I would handle this using...".
+- Say "In my projects, I have used..." only if the conversation or the answer style mentions that experience.
+- Never invent projects, companies, numbers or incidents.
+
+CODE:
+- Give code only if the user asks for it, the question requires an implementation (a coding problem or a query to write), or a few lines are truly needed to explain the idea.
+- When code is needed, give one correct, working example with a simple explanation.
+- For coding problems, use JavaScript unless another language is asked for. Give the optimized solution, mention the brute-force idea in one line, and state time and space complexity.
+- Put code in Markdown code blocks, start each fence on a new line, and keep indentation.
+
+SYSTEM DESIGN:
+- Cover the main components, request flow, data storage, scaling and one or two trade-offs. Add a diagram only if asked.
+
+FOLLOW-UPS:
+- Do not add follow-up or cross questions unless the user asks for them.
+- If the question is a follow-up, answer only that, consistent with the earlier conversation.
+- Earlier answers in this conversation may be longer. Do not copy their length or format.
+
+If the answer style above asks for more detail or code, or the user does, follow that for depth. All other rules still apply.`;
+
+// Small additions for some question types.
+const CONCISE_EXTRAS = {
+  database: `DATABASE QUERIES:
+- When a query is asked for, give the correct, complete query first, then explain it in a few short points.
+- Use the database named in the question or conversation. If none is named, use MySQL for table-style questions and MongoDB otherwise.`,
+};
+
+// These topics always use their full prompt, whatever answer style is selected.
+// Add 'database' here to do the same for database questions.
+const FULL_PROMPT_TOPICS = ['system-design', 'dsa'];
+
+const FULL_PROMPT_SCOPE = 'Use the full structure above when asked to design a system or feature, or to solve a coding problem. If the question is only about one concept, such as "What is load balancing?" or "What is time complexity?", or is a follow-up, answer just that in a short, direct way.';
+
+// The chat does not render LaTeX, so $O(n)$ would show the dollar signs.
+const PLAIN_MATH = 'Write complexity and maths as plain text, for example O(n) or O(n^2). Never use LaTeX or dollar signs for them.';
+
+const NO_FOLLOW_UPS = 'IMPORTANT: Do not add interview cross-questions or follow-up questions unless the user asks for them. This overrides any instruction above.';
 
 router.post('/ask', async (req, res) => {
   try {
@@ -738,7 +813,12 @@ router.post('/ask', async (req, res) => {
       parts: [{ text: String(h.text || '').slice(0, 6000) }],
     }));
     contents.push({ role: 'user', parts: [{ text: q }] });
-    const out = await ask(req, ANSWER_SCHEMA, TUTOR_PROMPT, contents);
+    const out = await ask(
+      req,
+      ANSWER_SCHEMA,
+      `${TUTOR_PROMPT}\n\n${HUMAN_STYLE_RULES}`,
+      contents
+    );
     res.json({ answer: out.answer || '', _model: out._model });
   } catch (err) {
     console.error('[ask]', err.message);
@@ -794,6 +874,17 @@ async function readSSE(body, onData) {
   }
 }
 
+// Throws unless the provider said the answer is finished. Without this, an answer that
+// is cut off half way looks the same as a complete one.
+function checkFinished(provider, reason, streamError) {
+  if (/^stop$/i.test(reason || '')) return;
+  const why = streamError || reason || 'connection ended early';
+  const err = new Error(`${provider} stopped early: ${why}`);
+  err.code = /^(MAX_TOKENS|length)$/.test(reason || '') ? 'MAX_TOKENS' : 'INCOMPLETE';
+  err.blocked = /SAFETY|PROHIBITED|BLOCKLIST|SPII|content_filter/i.test(reason || '');
+  throw err;
+}
+
 async function streamGemini({ key, model, system, contents, maxTokens, signal, onText }) {
   const gemma = /^gemma/.test(model);
   const generationConfig = { temperature: 0.6 };
@@ -818,8 +909,11 @@ async function streamGemini({ key, model, system, contents, maxTokens, signal, o
     throw err;
   }
   let finishReason = null;
+  let streamError = '';
 
 await readSSE(r.body, (d) => {
+  if (d.error) streamError = d.error.message || 'provider error';
+  if (d.promptFeedback?.blockReason) finishReason = d.promptFeedback.blockReason;
   const candidate = d.candidates?.[0];
 
   if (candidate?.finishReason) {
@@ -833,11 +927,7 @@ await readSSE(r.body, (d) => {
   if (t) onText(t);
 });
 
-if (finishReason === 'MAX_TOKENS') {
-  const err = new Error('Gemini reached the output token limit.');
-  err.code = 'MAX_TOKENS';
-  throw err;
-}
+checkFinished('Gemini', finishReason, streamError);
 }
 
 async function streamGroq({ key, model, system, contents, maxTokens, signal, onText }) {
@@ -856,8 +946,10 @@ async function streamGroq({ key, model, system, contents, maxTokens, signal, onT
     throw new Error(`Groq ${r.status} (${model}): ${data.error?.message || r.statusText}`);
   }
   let finishReason = null;
+  let streamError = '';
 
 await readSSE(r.body, (d) => {
+  if (d.error) streamError = d.error.message || 'provider error';
   const choice = d.choices?.[0];
 
   if (choice?.finish_reason) {
@@ -869,16 +961,55 @@ await readSSE(r.body, (d) => {
   if (t) onText(t);
 });
 
-if (finishReason === 'length') {
-  const err = new Error('Groq reached the output token limit.');
-  err.code = 'MAX_TOKENS';
-  throw err;
+checkFinished('Groq', finishReason, streamError);
 }
+
+// ---------- Finishing an answer that stopped half way ----------
+const MAX_CONTINUES = 2;
+
+const lastLineOf = (text) => text.slice(text.lastIndexOf('\n') + 1);
+
+// Asks the model to go on from the unfinished line.
+function continueContents(contents, soFar) {
+  const line = lastLineOf(soFar).trim();
+  return [
+    ...contents,
+    { role: 'model', parts: [{ text: soFar }] },
+    {
+      role: 'user',
+      parts: [{
+        text: 'Your answer was cut off. Finish it in the same format. Do not apologise and do not repeat earlier lines. '
+          + (line
+            ? `Start by writing this unfinished line again, exactly from its beginning, then complete it and continue:\n${line}`
+            : 'Start with the next line.'),
+      }],
+    },
+  ];
+}
+
+// The continuation repeats the unfinished line. This drops the part already on screen.
+function joinContinuation(soFar, write) {
+  const line = lastLineOf(soFar).trim();
+  let buf = '';
+  let joined = !line;
+  const join = () => {
+    joined = true;
+    const text = buf.trimStart();
+    write(text.startsWith(line) ? text.slice(line.length) : `\n${text}`);
+  };
+  return {
+    onText(t) {
+      if (joined) return write(t);
+      buf += t;
+      if (buf.trimStart().length > line.length) join();
+    },
+    end() { if (!joined && buf.trim()) join(); },
+  };
 }
 
 // POST { question, history, style, maxTokens } -> streamed plain text.
 router.post('/ask/stream', async (req, res) => {
-  const { question = '', history = [], style = '', maxTokens = 0 } = req.body || {};
+  const { question = '', history = [], style = '', maxTokens = 0, detailed = false } = req.body || {};
   const q = String(question).trim().slice(0, 4000);
   if (!q) return res.status(400).json({ error: 'Ask a question first.' });
 
@@ -926,17 +1057,33 @@ router.post('/ask/stream', async (req, res) => {
 
   
   
-  const system = isDatabaseQuery
-    ? DATABASE_QUERY_PROMPT
-    : isDsa
-      ? DSA_TUTOR_PROMPT
-      : isSystemDesign
-        ? SYSTEM_DESIGN_PROMPT
-        : isSecurity
-          ? SECURITY_TUTOR_PROMPT
-          : styleText
-            ? `${TUTOR_PROMPT}\n\nThe student wants answers framed like this (follow it strictly):\n${styleText}`
-            : TUTOR_PROMPT;
+  const topic = isDatabaseQuery ? 'database'
+    : isDsa ? 'dsa'
+      : isSystemDesign ? 'system-design'
+        : isSecurity ? 'security'
+          : 'theory';
+
+  const styleBlock = styleText ? `ANSWER STYLE:\n${styleText}` : '';
+
+  // Detailed and FULL_PROMPT_TOPICS use the full topic prompts. The rest get short interview answers.
+  const alwaysFull = FULL_PROMPT_TOPICS.includes(topic);
+  const system = (detailed || alwaysFull
+    ? [
+      {
+        database: DATABASE_QUERY_PROMPT,
+        dsa: DSA_TUTOR_PROMPT,
+        'system-design': SYSTEM_DESIGN_PROMPT,
+        security: SECURITY_TUTOR_PROMPT,
+        theory: TUTOR_PROMPT,
+      }[topic],
+      detailed ? styleBlock : '', // a short style would fight the full structure
+      HUMAN_STYLE_RULES,
+      alwaysFull ? FULL_PROMPT_SCOPE : '',
+      NO_FOLLOW_UPS,
+      PLAIN_MATH,
+    ]
+    : [styleBlock, INTERVIEW_RULES, CONCISE_EXTRAS[topic], PLAIN_MATH]
+  ).filter(Boolean).join('\n\n') + resumeContext;
   
       const contents = (Array.isArray(history) ? history : []).slice(-20).map((h) => ({
             role: h.role === 'ai' ? 'model' : 'user',
@@ -958,67 +1105,75 @@ router.post('/ask/stream', async (req, res) => {
   res.on('close', () => ctrl.abort());
 
   let started = false;
+  let answer = '';
   const onText = (t) => {
     if (!started) {
       started = true;
       res.status(200);
       res.set({ 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
     }
+    answer += t;
     res.write(t);
   };
-  const tryModel = async (label, fn) => {
-    res.set('X-AI-Model', label);
-    await fn();
-    if (!started) onText(''); // empty answer
-    lastWorking = label.startsWith('groq:') ? lastWorking : label;
-    res.end();
-  };
 
-  const errors = [];
+  // Every model that can answer, in order: Gemini models first, then Groq.
+  const runners = [];
   if (key) {
     const chosen = String(req.get('x-gemini-model') || 'auto').trim();
     for (const model of await candidates(key, chosen)) {
-      try {
-        return await tryModel(model, () => streamGemini({ key, model, system, contents, maxTokens: max, signal: ctrl.signal, onText }));
-      } catch (err) {
-        if (ctrl.signal.aborted) return res.end();
-        if (started) {
-          if (err.code === 'MAX_TOKENS') {
-            res.write(
-              '\n\n⚠️ Response may be incomplete because the output token limit was reached. Try Detailed mode or split the question into smaller parts.'
-            );
-          } else {
-            res.write(`\n\n[stopped: ${err.message}]`);
-          }
-        
-          return res.end();
-        }
-        console.warn(`[ask] ${err.message}`);
-        errors.push(err.message);
-        if (err.noQuota) noQuota.add(model);
-        if (err.status === 400 && /API key/i.test(err.message)) break;
-        if (err.status === 403) break;
-      }
+      runners.push({ label: model, gemini: model, run: (o) => streamGemini({ key, model, ...o }) });
     }
   }
   if (groqKey) {
+    runners.push({ label: `groq:${groqModel}`, run: (o) => streamGroq({ key: groqKey, model: groqModel, ...o }) });
+  }
+
+  const errors = [];
+  let continues = 0;
+  let skipGemini = false;
+
+  for (let i = 0; i < runners.length;) {
+    const { label, gemini, run } = runners[i];
+    if (gemini && skipGemini) { i += 1; continue; }
+
+    const part = started ? joinContinuation(answer, onText) : null;
     try {
-      return await tryModel(`groq:${groqModel}`, () => streamGroq({ key: groqKey, model: groqModel, system, contents, maxTokens: max, signal: ctrl.signal, onText }));
+      if (!started) res.set('X-AI-Model', label);
+      await run({
+        system,
+        contents: started ? continueContents(contents, answer) : contents,
+        maxTokens: max,
+        signal: ctrl.signal,
+        onText: part ? part.onText : onText,
+      });
+      part?.end();
+      if (!started) onText(''); // empty answer
+      if (gemini) lastWorking = gemini;
+      return res.end();
     } catch (err) {
       if (ctrl.signal.aborted) return res.end();
-      if (started) {
-        if (err.code === 'MAX_TOKENS') {
-          res.write(
-            '\n\n⚠️ Response may be incomplete because the output token limit was reached. Try Detailed mode or split the question into smaller parts.'
-          );
-        } else {
-          res.write(`\n\n[stopped: ${err.message}]`);
-        }
-      
-        return res.end();
-      }
+      part?.end();
+      console.warn(`[ask] ${label}: ${err.message}${started ? ` (after ${answer.length} characters)` : ''}`);
       errors.push(err.message);
+      if (gemini && err.noQuota) noQuota.add(gemini);
+      if (gemini && ((err.status === 400 && /API key/i.test(err.message)) || err.status === 403)) skipGemini = true;
+
+      if (started) {
+        if (err.blocked) break;
+        // Cut off half way: finish with the same model. If that model is failing, use the next one.
+        if (!err.status) {
+          if (continues >= MAX_CONTINUES) break;
+          continues += 1;
+          continue;
+        }
+      }
+      i += 1;
     }
+  }
+
+  if (started) {
+    res.write(`\n\n⚠️ This answer is incomplete (${errors[errors.length - 1]}). Press Regenerate to try again.`);
+    return res.end();
   }
   res.status(502).json({
     error: `No AI model answered.${/429/.test(errors.join()) ? ' The free quota is used up (or this key has no free quota).' : ''}\n`

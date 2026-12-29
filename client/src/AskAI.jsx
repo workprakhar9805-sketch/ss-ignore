@@ -1,5 +1,4 @@
-
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import useTranscriber, {
   getMic,
   getSpeakerStream,
@@ -14,12 +13,12 @@ export const STYLE_PRESETS = {
   short: {
     label: 'Short',
     maxTokens: 1200,
-    text: 'Give a concise but complete answer. Use short explanations and relevant examples.',
+    text: 'Keep it brief: a direct answer, then only the key points, one line each.',
   },
   interview: {
     label: 'Interview-style',
     maxTokens: 2500,
-    text: 'Answer like a strong backend developer in an interview. Give a clear definition, important points, practical example and relevant trade-offs.',
+    text: 'Answer the way a backend developer would say it in an interview: a direct answer, the important points, and how it is done in practice. Mention a trade-off only if it matters.',
   },
   detailed: {
     label: 'Detailed',
@@ -78,6 +77,7 @@ export default function AskAI({
   );
 
   const listRef = useRef(null);
+  const pinAnswerRef = useRef(true); // true = pin the next AI answer once
   const abortRef = useRef(null);
   const timer = useRef(null);
   const sendRef = useRef(() => {});
@@ -99,9 +99,11 @@ export default function AskAI({
     localStorage.getItem('ask.styleKey') || 'short'
   );
 
-  const [styleText, setStyleText] = useState(
-    localStorage.getItem('ask.styleText') ??
-      STYLE_PRESETS.short.text
+  // Built-in presets always use the current text above; only Custom is restored.
+  const [styleText, setStyleText] = useState(() =>
+    styleKey === 'custom'
+      ? localStorage.getItem('ask.styleText') ?? ''
+      : (STYLE_PRESETS[styleKey] || STYLE_PRESETS.short).text
   );
 
   const [maxTokens, setMaxTokens] = useState(
@@ -424,15 +426,34 @@ export default function AskAI({
     localStorage.setItem('ask.auto', autoSend ? 'on' : 'off');
   }, [autoSend]);
 
-  useEffect(() => {
-    const lastMessage = chat[chat.length - 1];
+  // Puts the start of a new AI answer at the top of the list, once per answer.
+  const positionAnswer = () => {
+    const list = listRef.current;
+    if (!list?.clientHeight) return; // hidden or collapsed: try again on resize
 
-    // Scroll only when a new AI answer is added.
-    // Do not scroll during answer streaming.
-    if (lastMessage?.role === 'ai' && listRef.current) {
-      listRef.current.scrollTop = listRef.current.scrollHeight;
-    }
-  }, [chat.length]);
+    const last = list.querySelector(':scope > .iv-msg:last-of-type');
+    const answer = last?.classList.contains('interviewer') ? last : null;
+
+    // The CSS uses this to reserve room below a short answer.
+    list.style.setProperty(
+      '--iv-last-h',
+      answer ? `${answer.getBoundingClientRect().height}px` : '100%'
+    );
+
+    if (!answer || !pinAnswerRef.current) return;
+    pinAnswerRef.current = false;
+
+    list.scrollTop +=
+      answer.getBoundingClientRect().top - list.getBoundingClientRect().top;
+  };
+
+  useLayoutEffect(positionAnswer, [chat]);
+
+  useEffect(() => {
+    const observer = new ResizeObserver(positionAnswer);
+    observer.observe(listRef.current);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -499,33 +520,8 @@ const history = chatRef.current
         body: JSON.stringify({
           question: q,
           history,
-          style: `${styleText}
-
-GENERAL ANSWER RULES:
-- Answer only what the user asked.
-- Use simple, clear English.
-- Give a direct answer first, then explain.
-- Use meaningful headings wherever helpful.
-- Include practical examples when relevant.
-- Never invent project experience or facts.
-- Keep answers consistent with previous conversation context.
-- For follow-up questions, answer the exact follow-up.
-- Always put code inside properly formatted Markdown code blocks.
-- Start code fences on a new line.
-- Preserve code indentation and line breaks.
-
-CATEGORY-SPECIFIC RULES:
-- DSA: Always provide two complete JavaScript solutions: Brute Force and Optimized. Explain both line by line, include sample input/output, dry runs, time and space complexity, edge cases, and interview cross-questions.
-- THEORY: Explain definition, how it works, important components, practical example, benefits, and limitations wherever relevant.
-- SYSTEM DESIGN: Explain requirements, HLD architecture, components, request flow, database, caching, scaling, bottlenecks, and trade-offs. Include a Mermaid diagram when useful.
-- DATABASE: Provide the SQL or MongoDB query first, followed by explanation, sample data/output, and optimization where relevant.
-- SECURITY: Give practical security measures, implementation examples, common vulnerabilities, and prevention techniques.
-
-FORMATTING:
-- Do not unnecessarily restrict answers to 5 bullet points.
-- Do not omit required solutions or explanations just to keep answers short.
-- Keep answers focused on the question.
-- Never intentionally truncate code examples.`,
+          style: styleText,
+          detailed: styleKey === 'detailed',
 
           maxTokens,
         }),
@@ -542,6 +538,7 @@ FORMATTING:
 
       const model = res.headers.get('X-AI-Model') || '';
 
+      pinAnswerRef.current = true;
       pushMessage({
         role: 'ai',
         text: '',
@@ -845,6 +842,7 @@ updateLastMessage({ text: answer });
               <button
                 className="ghost history-title"
                 onClick={() => {
+                  pinAnswerRef.current = true;
                   setCurrentId(c.id);
                   idRef.current = c.id;
                   chatRef.current = c.messages || [];
