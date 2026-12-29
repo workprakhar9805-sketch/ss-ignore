@@ -727,7 +727,21 @@ const SECURITY_TUTOR_PROMPT = [
   'Do not invent project experience.',
 ].join('\n');
 
-
+const HUMAN_STYLE_RULES = [
+  'GLOBAL COMMUNICATION STYLE:',
+  'For every answer, communicate like an experienced software developer explaining something naturally to another developer in a real technical interview.',
+  'Use simple, conversational English with natural sentence flow.',
+  'Sound like a human developer, not an AI generating technical documentation.',
+  'Start directly with the answer instead of generic introductions.',
+  'Explain concepts naturally, step by step, using practical reasoning.',
+  'Use natural transitions such as "Basically", "The main idea is", "For example", and "The reason is" only when they fit naturally.',
+  'Avoid robotic phrases, repetitive summaries, unnecessary introductions, and overly formal language.',
+  'Do not force headings, numbered sections, or bullet points when a natural explanation is clearer.',
+  'Preserve all technical details, code requirements, examples, dry runs, diagrams, and complexity analysis required by the selected topic prompt.',
+  'When structured sections are necessary, keep them concise and explain their content in natural conversational language.',
+  'For follow-up questions, answer directly using previous conversation context without repeating the entire topic.',
+  'Never sacrifice technical accuracy or completeness for conversational style.',
+].join('\\n');
 router.post('/ask', async (req, res) => {
   try {
     const { question = '', history = [] } = req.body || {};
@@ -738,7 +752,12 @@ router.post('/ask', async (req, res) => {
       parts: [{ text: String(h.text || '').slice(0, 6000) }],
     }));
     contents.push({ role: 'user', parts: [{ text: q }] });
-    const out = await ask(req, ANSWER_SCHEMA, TUTOR_PROMPT, contents);
+    const out = await ask(
+      req,
+      ANSWER_SCHEMA,
+      `${TUTOR_PROMPT}\n\n${HUMAN_STYLE_RULES}`,
+      contents
+    );
     res.json({ answer: out.answer || '', _model: out._model });
   } catch (err) {
     console.error('[ask]', err.message);
@@ -926,17 +945,19 @@ router.post('/ask/stream', async (req, res) => {
 
   
   
-  const system = isDatabaseQuery
-    ? DATABASE_QUERY_PROMPT
-    : isDsa
-      ? DSA_TUTOR_PROMPT
-      : isSystemDesign
-        ? SYSTEM_DESIGN_PROMPT
-        : isSecurity
-          ? SECURITY_TUTOR_PROMPT
-          : styleText
-            ? `${TUTOR_PROMPT}\n\nThe student wants answers framed like this (follow it strictly):\n${styleText}`
-            : TUTOR_PROMPT;
+  const baseSystem = isDatabaseQuery
+  ? DATABASE_QUERY_PROMPT
+  : isDsa
+    ? DSA_TUTOR_PROMPT
+    : isSystemDesign
+      ? SYSTEM_DESIGN_PROMPT
+      : isSecurity
+        ? SECURITY_TUTOR_PROMPT
+        : styleText
+          ? `${TUTOR_PROMPT}\n\nThe student wants answers framed like this (follow it strictly):\n${styleText}`
+          : TUTOR_PROMPT;
+
+const system = `${baseSystem}\n\n${HUMAN_STYLE_RULES}`;
   
       const contents = (Array.isArray(history) ? history : []).slice(-20).map((h) => ({
             role: h.role === 'ai' ? 'model' : 'user',

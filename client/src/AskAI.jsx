@@ -1,5 +1,4 @@
-
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import useTranscriber, {
   getMic,
   getSpeakerStream,
@@ -78,6 +77,7 @@ export default function AskAI({
   );
 
   const listRef = useRef(null);
+  const pinAnswerRef = useRef(true); // true = pin the next AI answer once
   const abortRef = useRef(null);
   const timer = useRef(null);
   const sendRef = useRef(() => {});
@@ -424,15 +424,34 @@ export default function AskAI({
     localStorage.setItem('ask.auto', autoSend ? 'on' : 'off');
   }, [autoSend]);
 
-  useEffect(() => {
-    const lastMessage = chat[chat.length - 1];
+  // Puts the start of a new AI answer at the top of the list, once per answer.
+  const positionAnswer = () => {
+    const list = listRef.current;
+    if (!list?.clientHeight) return; // hidden or collapsed: try again on resize
 
-    // Scroll only when a new AI answer is added.
-    // Do not scroll during answer streaming.
-    if (lastMessage?.role === 'ai' && listRef.current) {
-      listRef.current.scrollTop = listRef.current.scrollHeight;
-    }
-  }, [chat.length]);
+    const last = list.querySelector(':scope > .iv-msg:last-of-type');
+    const answer = last?.classList.contains('interviewer') ? last : null;
+
+    // The CSS uses this to reserve room below a short answer.
+    list.style.setProperty(
+      '--iv-last-h',
+      answer ? `${answer.getBoundingClientRect().height}px` : '100%'
+    );
+
+    if (!answer || !pinAnswerRef.current) return;
+    pinAnswerRef.current = false;
+
+    list.scrollTop +=
+      answer.getBoundingClientRect().top - list.getBoundingClientRect().top;
+  };
+
+  useLayoutEffect(positionAnswer, [chat]);
+
+  useEffect(() => {
+    const observer = new ResizeObserver(positionAnswer);
+    observer.observe(listRef.current);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -542,6 +561,7 @@ FORMATTING:
 
       const model = res.headers.get('X-AI-Model') || '';
 
+      pinAnswerRef.current = true;
       pushMessage({
         role: 'ai',
         text: '',
@@ -845,6 +865,7 @@ updateLastMessage({ text: answer });
               <button
                 className="ghost history-title"
                 onClick={() => {
+                  pinAnswerRef.current = true;
                   setCurrentId(c.id);
                   idRef.current = c.id;
                   chatRef.current = c.messages || [];

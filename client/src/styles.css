@@ -373,6 +373,12 @@ button.tiny {
   flex-direction: column;
   gap: 6px;
 }
+/* Room below a short AI answer so it can sit at the top. 0px otherwise. */
+.iv-list::after {
+  content: '';
+  flex: 0 0 max(0px, calc(100% - var(--iv-last-h, 100%)));
+  margin-top: -6px; /* cancels the list gap */
+}
 
 .iv-msg {
   padding: 7px 9px;
